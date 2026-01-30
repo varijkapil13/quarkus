@@ -675,10 +675,38 @@ artifact classifier for the Uber-Jar artifact. There are two ways to attach an U
 [[multi-module-maven]]
 === Working with multi-module projects
 
-By default, Quarkus will not discover CDI beans inside another module.
+Quarkus supports multi-module Maven projects, allowing you to organize your code into separate modules such as shared libraries, common utilities, or domain-specific code that can be consumed by the main Quarkus application module.
 
-The best way to enable CDI bean discovery for a module in a multi-module project would be to include the `jandex-maven-plugin`,
-unless it is the main application module already configured with the quarkus-maven-plugin, in which case it will be indexed automatically.
+==== Project structure
+
+A typical multi-module Quarkus project structure looks like this:
+
+[source,text]
+----
+my-project/
+├── pom.xml                          # Parent POM (packaging: pom)
+├── common/                          # Shared library module
+│   ├── pom.xml                      # Standard jar packaging
+│   └── src/main/java/
+├── service-api/                     # API definitions module
+│   ├── pom.xml                      # Standard jar packaging
+│   └── src/main/java/
+└── application/                     # Main Quarkus application module
+    ├── pom.xml                      # Uses quarkus-maven-plugin
+    └── src/main/java/
+----
+
+IMPORTANT: The `quarkus` packaging and the `quarkus-maven-plugin` should only be configured in the main application module, not in library modules.
+
+==== CDI bean discovery in library modules
+
+By default, Quarkus will not discover CDI beans inside another module.
+There are two ways to enable CDI bean discovery for beans in library modules:
+
+===== Option 1: Using the Jandex Maven Plugin (Recommended)
+
+The recommended approach is to include the `jandex-maven-plugin` in your library modules.
+This creates a Jandex index (`META-INF/jandex.idx`) that Quarkus uses to discover beans efficiently.
 
 [source,xml,subs="attributes+"]
 ----
@@ -701,7 +729,102 @@ unless it is the main application module already configured with the quarkus-mav
 </build>
 ----
 
-More information on this topic can be found on the xref:cdi-reference.adoc#bean_discovery[Bean Discovery] section of the CDI guide.
+NOTE: The main application module configured with `quarkus-maven-plugin` is indexed automatically.
+
+===== Option 2: Using an empty beans.xml file
+
+Alternatively, you can add an empty `META-INF/beans.xml` file to your library module's resources directory.
+This signals to Quarkus that the module should be scanned for CDI beans.
+
+Create the file at `src/main/resources/META-INF/beans.xml`:
+
+[source,xml]
+----
+<?xml version="1.0" encoding="UTF-8"?>
+<beans xmlns="https://jakarta.ee/xml/ns/jakartaee"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/beans_4_0.xsd"
+       version="4.0"
+       bean-discovery-mode="annotated">
+</beans>
+----
+
+TIP: The content of `beans.xml` is ignored by Quarkus; its presence is what triggers bean discovery.
+An empty file works just as well, but using the proper XML structure is recommended for IDE compatibility.
+
+More information on this topic can be found in the xref:cdi-reference.adoc#bean_discovery[Bean Discovery] section of the CDI guide.
+
+==== Running development mode in multi-module projects
+
+When working with multi-module Maven projects, you should run `quarkus:dev` from the main application module directory.
+To ensure all modules are compiled before starting development mode, it is recommended to use `compile` before `quarkus:dev`:
+
+[source,bash]
+----
+./mvnw compile quarkus:dev
+----
+
+Alternatively, you can run the following command from the project root directory to compile all modules and then start dev mode in the application module:
+
+[source,bash]
+----
+./mvnw compile quarkus:dev -pl application
+----
+
+Where `application` is the artifactId of your main Quarkus application module.
+
+===== Hot reload in multi-module projects
+
+Quarkus development mode supports hot reload for multi-module projects.
+When you modify code in any module that is a dependency of the main application module, Quarkus will detect the changes, recompile the affected modules, and reload the application.
+
+For hot reload to work correctly in library modules:
+
+1. Ensure the library module is listed as a dependency in the main application module's `pom.xml`
+2. Make sure changes are saved to disk before refreshing the browser or making a request
+3. Use the `compile quarkus:dev` command to ensure initial compilation of all modules
+
+TIP: If hot reload is not detecting changes in a library module, verify that the module is correctly configured as a dependency and that the source files are being compiled.
+
+==== Parent POM configuration
+
+When using a multi-module project, it's common to define shared configuration in the parent POM.
+Here's an example parent POM structure:
+
+[source,xml,subs=attributes+]
+----
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>org.acme</groupId>
+    <artifactId>my-project-parent</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+    <packaging>pom</packaging>
+
+    <modules>
+        <module>common</module>
+        <module>application</module>
+    </modules>
+
+    <properties>
+        <quarkus.platform.group-id>{quarkus-platform-groupid}</quarkus.platform.group-id>
+        <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
+        <quarkus.platform.version>{quarkus-version}</quarkus.platform.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>${quarkus.platform.group-id}</groupId>
+                <artifactId>${quarkus.platform.artifact-id}</artifactId>
+                <version>${quarkus.platform.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>
+----
 
 [[maven-test-configuration]]
 === Maven test plugin configuration
