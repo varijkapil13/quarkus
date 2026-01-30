@@ -41,23 +41,16 @@ public interface HttpAuthenticationMechanism {
     /**
      * The credential transport, used for finding the best candidate for authenticating and challenging when more than one
      * mechanism is installed.
-     * and finding the best candidate for issuing a challenge when more than one mechanism is installed.
-     *
-     * May be null if this mechanism cannot interfere with other mechanisms
-     */
-    @Deprecated(since = "2.8", forRemoval = true)
-    default HttpCredentialTransport getCredentialTransport() {
-        throw new UnsupportedOperationException();
-    }
-
-    /**
-     * The credential transport, used for finding the best candidate for authenticating and challenging when more than one
-     * mechanism is installed.
-     *
-     * May be null if this mechanism cannot interfere with other mechanisms
+     * <p>
+     * This method must be implemented if either
+     * {@link io.quarkus.vertx.http.runtime.security.annotation.HttpAuthenticationMechanism#value()}
+     * or an HTTP security policy's `auth-mechanism` property has to be set to find
+     * a matching {@link HttpAuthenticationMechanism} that must secure a specific REST resource method or request path.
+     * <p>
+     * May be {@link Uni} with null item if this mechanism cannot interfere with other mechanisms.
      */
     default Uni<HttpCredentialTransport> getCredentialTransport(RoutingContext context) {
-        throw new UnsupportedOperationException();
+        return Uni.createFrom().nullItem();
     }
 
     class ChallengeSender implements Function<ChallengeData, Boolean> {
@@ -74,8 +67,8 @@ public interface HttpAuthenticationMechanism {
                 return false;
             }
             context.response().setStatusCode(challengeData.status);
-            if (challengeData.headerName != null) {
-                context.response().headers().set(challengeData.headerName, challengeData.headerContent);
+            for (var e : challengeData.getHeaders().entrySet()) {
+                context.response().headers().set(e.getKey(), e.getValue());
             }
             return true;
         }

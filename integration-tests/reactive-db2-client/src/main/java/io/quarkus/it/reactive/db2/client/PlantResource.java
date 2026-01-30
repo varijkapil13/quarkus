@@ -10,18 +10,18 @@ import jakarta.ws.rs.Path;
 import io.quarkus.reactive.datasource.ReactiveDataSource;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
-import io.vertx.mutiny.db2client.DB2Pool;
+import io.vertx.mutiny.sqlclient.Pool;
 import io.vertx.mutiny.sqlclient.Row;
 
 @Path("/plants")
 public class PlantResource {
 
     @Inject
-    DB2Pool client;
+    Pool client;
 
     @Inject
     @ReactiveDataSource("additional")
-    DB2Pool additionalClient;
+    Pool additionalClient;
 
     @PostConstruct
     void setupDb() {
@@ -34,13 +34,13 @@ public class PlantResource {
                 .flatMap(r -> client.query("INSERT INTO fruits (name) VALUES ('Apple')").execute())
                 .await().indefinitely();
 
-        additionalClient.query("DROP TABLE IF EXISTS vegetables").execute()
-                .flatMap(r -> client
+        additionalClient.query("DROP TABLE IF EXISTS legumes").execute()
+                .flatMap(r -> additionalClient
                         .query("CREATE TABLE legumes (id INTEGER NOT NULL GENERATED AS IDENTITY, name VARCHAR(50) NOT NULL)")
                         .execute())
-                .flatMap(r -> client.query("INSERT INTO legumes (name) VALUES ('Cumcumber')").execute())
-                .flatMap(r -> client.query("INSERT INTO legumes (name) VALUES ('Broccoli')").execute())
-                .flatMap(r -> client.query("INSERT INTO legumes (name) VALUES ('Leeks')").execute())
+                .flatMap(r -> additionalClient.query("INSERT INTO legumes (name) VALUES ('Cumcumber')").execute())
+                .flatMap(r -> additionalClient.query("INSERT INTO legumes (name) VALUES ('Broccoli')").execute())
+                .flatMap(r -> additionalClient.query("INSERT INTO legumes (name) VALUES ('Leeks')").execute())
                 .await().indefinitely();
     }
 

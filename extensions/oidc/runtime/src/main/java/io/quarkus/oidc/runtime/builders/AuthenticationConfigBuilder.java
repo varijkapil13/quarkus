@@ -4,15 +4,19 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 import io.quarkus.oidc.OidcTenantConfigBuilder;
 import io.quarkus.oidc.runtime.OidcTenantConfig.Authentication;
+import io.quarkus.oidc.runtime.OidcTenantConfig.Authentication.CacheControl;
 import io.quarkus.oidc.runtime.OidcTenantConfig.Authentication.CookieSameSite;
 import io.quarkus.oidc.runtime.OidcTenantConfig.Authentication.ResponseMode;
+import io.quarkus.oidc.runtime.OidcTenantConfig.PushedAuthorizationRequest;
 
 /**
  * Builder for the {@link Authentication} config.
@@ -25,11 +29,12 @@ public final class AuthenticationConfigBuilder {
             Optional<List<String>> scopes, Optional<String> scopeSeparator, boolean nonceRequired,
             Optional<Boolean> addOpenidScope, Map<String, String> extraParams, Optional<List<String>> forwardParams,
             boolean cookieForceSecure, Optional<String> cookieSuffix, String cookiePath, Optional<String> cookiePathHeader,
-            Optional<String> cookieDomain, CookieSameSite cookieSameSite, boolean allowMultipleCodeFlows,
-            boolean failOnMissingStateParam, Optional<Boolean> userInfoRequired, Duration sessionAgeExtension,
+            Optional<String> cookieDomain, CookieSameSite cookieSameSite, Optional<Set<CacheControl>> cacheControl,
+            boolean allowMultipleCodeFlows, boolean failOnMissingStateParam, boolean failOnUnresolvedKid,
+            Optional<Boolean> userInfoRequired, Optional<Duration> sessionAgeExtension,
             Duration stateCookieAge, boolean javaScriptAutoRedirect, Optional<Boolean> idTokenRequired,
             Optional<Duration> internalIdTokenLifespan, Optional<Boolean> pkceRequired, Optional<String> pkceSecret,
-            Optional<String> stateSecret) implements Authentication {
+            Optional<String> stateSecret, PushedAuthorizationRequest par) implements Authentication {
     }
 
     private final OidcTenantConfigBuilder builder;
@@ -53,10 +58,12 @@ public final class AuthenticationConfigBuilder {
     private Optional<String> cookiePathHeader;
     private Optional<String> cookieDomain;
     private CookieSameSite cookieSameSite;
+    private Set<CacheControl> cacheControl = new HashSet<>();
     private boolean allowMultipleCodeFlows;
     private boolean failOnMissingStateParam;
+    private boolean failOnUnresolvedKid;
     private Optional<Boolean> userInfoRequired;
-    private Duration sessionAgeExtension;
+    private Optional<Duration> sessionAgeExtension;
     private Duration stateCookieAge;
     private boolean javaScriptAutoRedirect;
     private Optional<Boolean> idTokenRequired;
@@ -64,6 +71,7 @@ public final class AuthenticationConfigBuilder {
     private Optional<Boolean> pkceRequired;
     private Optional<String> pkceSecret;
     private Optional<String> stateSecret;
+    private PushedAuthorizationRequest par;
 
     public AuthenticationConfigBuilder() {
         this(new OidcTenantConfigBuilder());
@@ -96,8 +104,12 @@ public final class AuthenticationConfigBuilder {
         this.cookiePathHeader = authentication.cookiePathHeader();
         this.cookieDomain = authentication.cookieDomain();
         this.cookieSameSite = authentication.cookieSameSite();
+        if (authentication.cacheControl().isPresent()) {
+            this.cacheControl.addAll(authentication.cacheControl().get());
+        }
         this.allowMultipleCodeFlows = authentication.allowMultipleCodeFlows();
         this.failOnMissingStateParam = authentication.failOnMissingStateParam();
+        this.failOnUnresolvedKid = authentication.failOnUnresolvedKid();
         this.userInfoRequired = authentication.userInfoRequired();
         this.sessionAgeExtension = authentication.sessionAgeExtension();
         this.stateCookieAge = authentication.stateCookieAge();
@@ -107,6 +119,7 @@ public final class AuthenticationConfigBuilder {
         this.pkceRequired = authentication.pkceRequired();
         this.pkceSecret = authentication.pkceSecret();
         this.stateSecret = authentication.stateSecret();
+        this.par = authentication.par();
     }
 
     /**
@@ -236,6 +249,15 @@ public final class AuthenticationConfigBuilder {
         if (scopes != null) {
             this.scopes.addAll(Arrays.asList(scopes));
         }
+        return this;
+    }
+
+    /**
+     * @param cacheControl {@link Authentication#cacheControl()}
+     * @return this builder
+     */
+    public AuthenticationConfigBuilder cacheControl(CacheControl directive) {
+        this.cacheControl.add(directive);
         return this;
     }
 
@@ -406,6 +428,24 @@ public final class AuthenticationConfigBuilder {
     }
 
     /**
+     * Sets {@link Authentication#failOnUnreslvedKid()} to true.
+     *
+     * @return this builder
+     */
+    public AuthenticationConfigBuilder failOnUnresolvedKid() {
+        return failOnUnresolvedKid(true);
+    }
+
+    /**
+     * @param failOnUnresolvedKid {@link Authentication#failOnUnreslvedKid()}
+     * @return this builder
+     */
+    public AuthenticationConfigBuilder failOnUnresolvedKid(boolean failOnUnresolvedKid) {
+        this.failOnUnresolvedKid = failOnUnresolvedKid;
+        return this;
+    }
+
+    /**
      * Sets {@link Authentication#userInfoRequired()} to true.
      *
      * @return this builder
@@ -428,7 +468,7 @@ public final class AuthenticationConfigBuilder {
      * @return this builder
      */
     public AuthenticationConfigBuilder sessionAgeExtension(Duration sessionAgeExtension) {
-        this.sessionAgeExtension = Objects.requireNonNull(sessionAgeExtension);
+        this.sessionAgeExtension = Optional.of(Objects.requireNonNull(sessionAgeExtension));
         return this;
     }
 
@@ -537,6 +577,29 @@ public final class AuthenticationConfigBuilder {
     }
 
     /**
+     * Enables the pushed authorization request ({@link Authentication#par()}).
+     *
+     * @return this builder
+     */
+    public AuthenticationConfigBuilder par() {
+        return par(null);
+    }
+
+    /**
+     * Enables the pushed authorization request ({@link Authentication#par()}) and configures the endpoint URL.
+     *
+     * @param endpointPath {@link PushedAuthorizationRequest#path()}; Relative path or absolute URL of the PAR endpoint.
+     * @return this builder
+     */
+    public AuthenticationConfigBuilder par(String endpointPath) {
+        record PushedAuthorizationRequestImpl(Optional<Boolean> enabled,
+                Optional<String> path) implements PushedAuthorizationRequest {
+        }
+        this.par = new PushedAuthorizationRequestImpl(Optional.of(true), Optional.ofNullable(endpointPath));
+        return this;
+    }
+
+    /**
      * @return OidcTenantConfigBuilder with built {@link Authentication}
      */
     public OidcTenantConfigBuilder end() {
@@ -550,11 +613,15 @@ public final class AuthenticationConfigBuilder {
         Optional<List<String>> optionalScopes = scopes.isEmpty() ? Optional.empty() : Optional.of(List.copyOf(scopes));
         Optional<List<String>> optionalForwardParams = forwardParams.isEmpty() ? Optional.empty()
                 : Optional.of(List.copyOf(forwardParams));
+        Optional<Set<CacheControl>> optionalCacheControl = cacheControl.isEmpty() ? Optional.empty()
+                : Optional.of(Set.copyOf(cacheControl));
         return new AuthenticationImpl(responseMode, redirectPath, restorePathAfterRedirect, removeRedirectParameters, errorPath,
                 sessionExpiredPath, verifyAccessToken, forceRedirectHttpsScheme, optionalScopes, scopeSeparator, nonceRequired,
                 addOpenidScope, Map.copyOf(extraParams), optionalForwardParams, cookieForceSecure, cookieSuffix, cookiePath,
-                cookiePathHeader, cookieDomain, cookieSameSite, allowMultipleCodeFlows, failOnMissingStateParam,
+                cookiePathHeader, cookieDomain, cookieSameSite, optionalCacheControl, allowMultipleCodeFlows,
+                failOnMissingStateParam,
+                failOnUnresolvedKid,
                 userInfoRequired, sessionAgeExtension, stateCookieAge, javaScriptAutoRedirect, idTokenRequired,
-                internalIdTokenLifespan, pkceRequired, pkceSecret, stateSecret);
+                internalIdTokenLifespan, pkceRequired, pkceSecret, stateSecret, par);
     }
 }

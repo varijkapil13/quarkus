@@ -17,7 +17,12 @@ public class OidcClientRegistrationConfigBuilderTest {
     @Test
     public void testDefaultValues() {
         var config = OidcClientRegistrationConfig.builder().build();
+        testDefaultValues(config);
+        config = new OidcClientRegistrationConfigBuilder().build();
+        testDefaultValues(config);
+    }
 
+    private static void testDefaultValues(OidcClientRegistrationConfig config) {
         // OidcClientRegistrationConfig methods
         assertTrue(config.id().isEmpty());
         assertTrue(config.registrationEnabled());
@@ -87,6 +92,7 @@ public class OidcClientRegistrationConfigBuilderTest {
                 .followRedirects(false)
                 .proxy("need", 55, "no", "education")
                 .tlsConfigurationName("Teacher!")
+                .proxyConfigurationName("Kreacher!")
                 .build();
 
         // OidcClientRegistrationConfig methods
@@ -119,6 +125,7 @@ public class OidcClientRegistrationConfigBuilderTest {
         assertEquals("education", config.proxy().password().orElse(null));
         assertNotNull(config.tls());
         assertEquals("Teacher!", config.tls().tlsConfigurationName().orElse(null));
+        assertEquals("Kreacher!", config.proxy().proxyConfigurationName().orElse(null));
         assertTrue(config.tls().verification().isEmpty());
         assertTrue(config.tls().keyStoreFile().isEmpty());
         assertTrue(config.tls().keyStoreFileType().isEmpty());
@@ -210,6 +217,7 @@ public class OidcClientRegistrationConfigBuilderTest {
                 .followRedirects(false)
                 .proxy("need", 55, "no", "education")
                 .tlsConfigurationName("Teacher!")
+                .proxyConfigurationName("Kreacher!")
                 .build();
         var newConfig = OidcClientRegistrationConfig.builder(previousConfig)
                 .discoveryEnabled(true)
@@ -235,6 +243,7 @@ public class OidcClientRegistrationConfigBuilderTest {
         assertEquals("boarder", newConfig.proxy().password().orElse(null));
         assertNotNull(newConfig.tls());
         assertEquals("Teacher!", newConfig.tls().tlsConfigurationName().orElse(null));
+        assertEquals("Kreacher!", newConfig.proxy().proxyConfigurationName().orElse(null));
         assertTrue(newConfig.tls().verification().isEmpty());
         assertTrue(newConfig.tls().keyStoreFile().isEmpty());
         assertTrue(newConfig.tls().keyStoreFileType().isEmpty());
@@ -264,5 +273,14 @@ public class OidcClientRegistrationConfigBuilderTest {
                 .build();
         assertEquals("registration-path", config.registrationPath().orElse(null));
         assertEquals("redirect-uri", config.metadata().redirectUri().orElse(null));
+    }
+
+    @Test
+    public void testMetadataBuilderDefaults() {
+        var metadata = new MetadataBuilder().build();
+        assertTrue(metadata.clientName().isEmpty());
+        assertTrue(metadata.postLogoutUri().isEmpty());
+        assertTrue(metadata.redirectUri().isEmpty());
+        assertTrue(metadata.extraProps().isEmpty());
     }
 }

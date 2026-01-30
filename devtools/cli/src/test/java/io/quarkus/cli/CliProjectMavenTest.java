@@ -21,7 +21,7 @@ import picocli.CommandLine;
  */
 public class CliProjectMavenTest {
     static Path workspaceRoot = Paths.get(System.getProperty("user.dir")).toAbsolutePath()
-            .resolve("target/test-project/CliProjectMavenTest");
+            .resolve("target/test-classes/test-project/CliProjectMavenTest");
     Path project;
 
     @BeforeAll
@@ -387,6 +387,22 @@ public class CliProjectMavenTest {
 
         Assertions.assertTrue(pomContent.contains("maven.compiler.release>21<"),
                 "Java 21 should be used when specified. Found:\n" + pomContent);
+    }
+
+    @Test
+    public void testCreateArgJava25() throws Exception {
+        CliDriver.Result result = CliDriver.execute(workspaceRoot, "create", "app",
+                "-e", "-B", "--verbose",
+                "--java", "25");
+
+        // We don't need to retest this, just need to make sure all the arguments were passed through
+        Assertions.assertEquals(CommandLine.ExitCode.OK, result.exitCode, "Expected OK return code." + result);
+
+        Path pom = project.resolve("pom.xml");
+        String pomContent = CliDriver.readFileAsString(pom);
+
+        Assertions.assertTrue(pomContent.contains("maven.compiler.release>25<"),
+                "Java 25 should be used when specified. Found:\n" + pomContent);
     }
 
     @Test

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 
 import io.quarkus.runtime.configuration.TrimmedStringConverter;
 import io.smallrye.config.WithConverter;
@@ -85,6 +86,7 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         CREDENTIALS_JWT_LIFESPAN,
         CREDENTIALS_JWT_ASSERTION,
         CREDENTIALS_JWT_AUDIENCE,
+        CREDENTIALS_JWT_KEEP_AUDIENCE_TRAILING_SLASH,
         CREDENTIALS_JWT_TOKEN_ID,
         PROVIDER,
         JWKS,
@@ -95,6 +97,7 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         CODE_GRANT,
         AUTHENTICATION,
         CERTIFICATION_CHAIN,
+        RESOURCE_METADATA,
         LOGOUT,
         TOKEN,
         ROLES,
@@ -140,8 +143,10 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         AUTHENTICATION_COOKIE_PATH_HEADER,
         AUTHENTICATION_COOKIE_DOMAIN,
         AUTHENTICATION_COOKIE_SAME_SITE,
+        AUTHENTICATION_CACHE_CONTROL,
         AUTHENTICATION_ALLOW_MULTIPLE_CODE_FLOWS,
         AUTHENTICATION_FAIL_ON_MISSING_STATE_PARAM,
+        AUTHENTICATION_FAIL_ON_UNRESOLVED_KID,
         AUTHENTICATION_USER_INFO_REQUIRED,
         AUTHENTICATION_SESSION_AGE_EXTENSION,
         AUTHENTICATION_STATE_COOKIE_AGE,
@@ -156,18 +161,25 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         CERTIFICATION_CHAIN_TRUST_STORE_PASSWORD,
         CERTIFICATION_CHAIN_TRUST_STORE_CERT_ALIAS,
         CERTIFICATION_CHAIN_TRUST_STORE_FILE_TYPE,
+        RESOURCE_METADATA_ENABLED,
+        RESOURCE_METADATA_RESOURCE,
+        RESOURCE_METADATA_SCOPES,
+        RESOURCE_METADATA_AUTHORIZATION_SERVER,
+        RESOURCE_METADATA_FORCE_HTTPS_SCHEME,
         LOGOUT_PATH,
         LOGOUT_POST_LOGOUT_PATH,
         LOGOUT_POST_LOGOUT_URI_PARAM,
-        LOGOUT_POST_LOGOUT_EXTRA_PARAMS,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL,
-        LOGOUT_POST_LOGOUT_FRONT_CHANNEL,
-        LOGOUT_POST_LOGOUT_FRONT_CHANNEL_PATH,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL_PATH,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL_TOKEN_CACHE_SIZE,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL_TOKEN_CACHE_TTL,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL_CLEAN_UP_TIMER_INTERVAL,
-        LOGOUT_POST_LOGOUT_BACK_CHANNEL_LOGOUT_TOKEN_KEY,
+        LOGOUT_CLEAR_SITE_DATA,
+        LOGOUT_MODE,
+        LOGOUT_EXTRA_PARAMS,
+        LOGOUT_BACK_CHANNEL,
+        LOGOUT_FRONT_CHANNEL,
+        LOGOUT_FRONT_CHANNEL_PATH,
+        LOGOUT_BACK_CHANNEL_PATH,
+        LOGOUT_BACK_CHANNEL_TOKEN_CACHE_SIZE,
+        LOGOUT_BACK_CHANNEL_TOKEN_CACHE_TTL,
+        LOGOUT_BACK_CHANNEL_CLEAN_UP_TIMER_INTERVAL,
+        LOGOUT_BACK_CHANNEL_LOGOUT_TOKEN_KEY,
         TOKEN_ISSUER,
         TOKEN_AUDIENCE,
         TOKEN_SUBJECT_REQUIRED,
@@ -184,6 +196,8 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         TOKEN_AUTHORIZATION_SCHEME,
         TOKEN_SIGNATURE_ALGORITHM,
         TOKEN_DECRYPTION_KEY_LOCATION,
+        TOKEN_DECRYPT_ID_TOKEN,
+        TOKEN_DECRYPT_ACCESS_TOKEN,
         TOKEN_ALLOW_JWT_INTROSPECTION,
         TOKEN_REQUIRE_JWT_INTROSPECTION_ONLY,
         TOKEN_ALLOW_OPAQUE_TOKEN_INTROSPECTION,
@@ -198,7 +212,11 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
         INTROSPECTION_CREDENTIALS_SECRET,
         INTROSPECTION_CREDENTIALS_INCLUDE_CLIENT_ID,
         TENANT_ID,
-        JWT_BEARER_TOKEN_PATH
+        PROXY_CONFIGURATION_NAME,
+        JWT_BEARER_TOKEN_PATH,
+        PAR,
+        PAR_ENABLED,
+        PAR_PATH
     }
 
     final Map<ConfigMappingMethods, Boolean> invocationsRecorder = new EnumMap<>(ConfigMappingMethods.class);
@@ -334,7 +352,7 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             }
 
             @Override
-            public Map<String, String> requiredClaims() {
+            public Map<String, Set<String>> requiredClaims() {
                 invocationsRecorder.put(ConfigMappingMethods.TOKEN_REQUIRED_CLAIMS, true);
                 return Map.of();
             }
@@ -412,6 +430,18 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             }
 
             @Override
+            public Optional<Boolean> decryptIdToken() {
+                invocationsRecorder.put(ConfigMappingMethods.TOKEN_DECRYPT_ID_TOKEN, true);
+                return Optional.of(false);
+            }
+
+            @Override
+            public boolean decryptAccessToken() {
+                invocationsRecorder.put(ConfigMappingMethods.TOKEN_DECRYPT_ACCESS_TOKEN, true);
+                return false;
+            }
+
+            @Override
             public boolean allowJwtIntrospection() {
                 invocationsRecorder.put(ConfigMappingMethods.TOKEN_ALLOW_JWT_INTROSPECTION, true);
                 return false;
@@ -479,42 +509,54 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
 
             @Override
             public Map<String, String> extraParams() {
-                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_EXTRA_PARAMS, true);
+                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_EXTRA_PARAMS, true);
                 return Map.of();
             }
 
             @Override
+            public Optional<Set<ClearSiteData>> clearSiteData() {
+                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_CLEAR_SITE_DATA, true);
+                return Optional.of(Set.of());
+            }
+
+            @Override
+            public LogoutMode logoutMode() {
+                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_MODE, true);
+                return LogoutMode.QUERY;
+            }
+
+            @Override
             public Backchannel backchannel() {
-                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL, true);
+                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL, true);
                 return new Backchannel() {
                     @Override
                     public Optional<String> path() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL_PATH, true);
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL_PATH, true);
                         return Optional.empty();
                     }
 
                     @Override
                     public int tokenCacheSize() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL_TOKEN_CACHE_SIZE, true);
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL_TOKEN_CACHE_SIZE, true);
                         return 0;
                     }
 
                     @Override
                     public Duration tokenCacheTimeToLive() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL_TOKEN_CACHE_TTL, true);
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL_TOKEN_CACHE_TTL, true);
                         return null;
                     }
 
                     @Override
                     public Optional<Duration> cleanUpTimerInterval() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL_CLEAN_UP_TIMER_INTERVAL,
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL_CLEAN_UP_TIMER_INTERVAL,
                                 true);
                         return Optional.empty();
                     }
 
                     @Override
                     public String logoutTokenKey() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_BACK_CHANNEL_LOGOUT_TOKEN_KEY, true);
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_BACK_CHANNEL_LOGOUT_TOKEN_KEY, true);
                         return "";
                     }
                 };
@@ -522,11 +564,11 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
 
             @Override
             public Frontchannel frontchannel() {
-                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_FRONT_CHANNEL, true);
+                invocationsRecorder.put(ConfigMappingMethods.LOGOUT_FRONT_CHANNEL, true);
                 return new Frontchannel() {
                     @Override
                     public Optional<String> path() {
-                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_POST_LOGOUT_FRONT_CHANNEL_PATH, true);
+                        invocationsRecorder.put(ConfigMappingMethods.LOGOUT_FRONT_CHANNEL_PATH, true);
                         return Optional.empty();
                     }
                 };
@@ -566,6 +608,42 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             public Optional<String> trustStoreFileType() {
                 invocationsRecorder.put(ConfigMappingMethods.CERTIFICATION_CHAIN_TRUST_STORE_FILE_TYPE, true);
                 return Optional.empty();
+            }
+        };
+    }
+
+    @Override
+    public ResourceMetadata resourceMetadata() {
+        invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA, true);
+        return new ResourceMetadata() {
+            @Override
+            public boolean enabled() {
+                invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA_ENABLED, true);
+                return false;
+            }
+
+            @Override
+            public Optional<String> resource() {
+                invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA_RESOURCE, true);
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<Set<String>> scopes() {
+                invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA_SCOPES, true);
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> authorizationServer() {
+                invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA_AUTHORIZATION_SERVER, true);
+                return Optional.empty();
+            }
+
+            @Override
+            public boolean forceHttpsScheme() {
+                invocationsRecorder.put(ConfigMappingMethods.RESOURCE_METADATA_FORCE_HTTPS_SCHEME, true);
+                return false;
             }
         };
     }
@@ -653,7 +731,7 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             }
 
             @Override
-            public Optional<@WithConverter(TrimmedStringConverter.class) List<String>> forwardParams() {
+            public Optional<List<@WithConverter(TrimmedStringConverter.class) String>> forwardParams() {
                 invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_FORWARD_PARAMS, true);
                 return Optional.empty();
             }
@@ -695,6 +773,12 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             }
 
             @Override
+            public Optional<Set<CacheControl>> cacheControl() {
+                invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_CACHE_CONTROL, true);
+                return Optional.empty();
+            }
+
+            @Override
             public boolean allowMultipleCodeFlows() {
                 invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_ALLOW_MULTIPLE_CODE_FLOWS, true);
                 return false;
@@ -707,13 +791,19 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             }
 
             @Override
+            public boolean failOnUnresolvedKid() {
+                invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_FAIL_ON_UNRESOLVED_KID, true);
+                return false;
+            }
+
+            @Override
             public Optional<Boolean> userInfoRequired() {
                 invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_USER_INFO_REQUIRED, true);
                 return Optional.empty();
             }
 
             @Override
-            public Duration sessionAgeExtension() {
+            public Optional<Duration> sessionAgeExtension() {
                 invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_SESSION_AGE_EXTENSION, true);
                 return null;
             }
@@ -758,6 +848,24 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
             public Optional<String> stateSecret() {
                 invocationsRecorder.put(ConfigMappingMethods.AUTHENTICATION_STATE_SECRET, true);
                 return Optional.empty();
+            }
+
+            @Override
+            public PushedAuthorizationRequest par() {
+                invocationsRecorder.put(ConfigMappingMethods.PAR, true);
+                return new PushedAuthorizationRequest() {
+                    @Override
+                    public Optional<Boolean> enabled() {
+                        invocationsRecorder.put(ConfigMappingMethods.PAR_ENABLED, true);
+                        return Optional.empty();
+                    }
+
+                    @Override
+                    public Optional<String> path() {
+                        invocationsRecorder.put(ConfigMappingMethods.PAR_PATH, true);
+                        return Optional.empty();
+                    }
+                };
             }
         };
     }
@@ -1044,6 +1152,12 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
                     }
 
                     @Override
+                    public boolean keepAudienceTrailingSlash() {
+                        invocationsRecorder.put(ConfigMappingMethods.CREDENTIALS_JWT_KEEP_AUDIENCE_TRAILING_SLASH, true);
+                        return false;
+                    }
+
+                    @Override
                     public Optional<String> tokenKeyId() {
                         invocationsRecorder.put(ConfigMappingMethods.CREDENTIALS_JWT_TOKEN_ID, true);
                         return Optional.empty();
@@ -1147,6 +1261,12 @@ final class OidcTenantConfigImpl implements OidcTenantConfig {
     public Proxy proxy() {
         invocationsRecorder.put(ConfigMappingMethods.PROXY, true);
         return new Proxy() {
+            @Override
+            public Optional<String> proxyConfigurationName() {
+                invocationsRecorder.put(ConfigMappingMethods.PROXY_CONFIGURATION_NAME, true);
+                return Optional.empty();
+            }
+
             @Override
             public Optional<String> host() {
                 invocationsRecorder.put(ConfigMappingMethods.PROXY_HOST, true);

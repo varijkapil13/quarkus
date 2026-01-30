@@ -1,5 +1,7 @@
 package io.quarkus.resteasy.reactive.server.runtime.security;
 
+import static io.quarkus.resteasy.reactive.server.runtime.security.EagerSecurityContext.getCurrentIdentityAssociation;
+
 import java.security.Permission;
 import java.security.Principal;
 import java.util.Collections;
@@ -56,6 +58,7 @@ public class SecurityContextOverrideHandler implements ServerRestHandler {
                 @Override
                 public SecurityIdentity apply(SecurityIdentity old) {
                     Set<Credential> oldCredentials = old.getCredentials();
+                    Set<Permission> oldPermissions = old.getPermissions();
                     Map<String, Object> oldAttributes = old.getAttributes();
                     SecurityIdentity newIdentity = new SecurityIdentity() {
                         @Override
@@ -95,6 +98,11 @@ public class SecurityContextOverrideHandler implements ServerRestHandler {
                             return oldCredentials;
                         }
 
+                        @Override
+                        public Set<Permission> getPermissions() {
+                            return oldPermissions;
+                        }
+
                         @SuppressWarnings("unchecked")
                         @Override
                         public <T> T getAttribute(String name) {
@@ -121,8 +129,9 @@ public class SecurityContextOverrideHandler implements ServerRestHandler {
     }
 
     private static CurrentIdentityAssociation getIdentityAssociation() {
-        if (EagerSecurityContext.instance != null) {
-            return EagerSecurityContext.instance.identityAssociation.orElse(null);
+        CurrentIdentityAssociation currentIdentityAssociation = getCurrentIdentityAssociation();
+        if (currentIdentityAssociation != null) {
+            return currentIdentityAssociation;
         }
         // this should only happen when Quarkus Security extension is not present
         // but user implements security themselves, like in their own JAX-RS filter

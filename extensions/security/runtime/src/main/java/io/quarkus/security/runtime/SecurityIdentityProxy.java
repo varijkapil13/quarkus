@@ -10,6 +10,7 @@ import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
 
 import io.quarkus.security.credential.Credential;
+import io.quarkus.security.identity.CurrentIdentityAssociation;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.smallrye.mutiny.Uni;
 
@@ -17,7 +18,7 @@ import io.smallrye.mutiny.Uni;
 public class SecurityIdentityProxy implements SecurityIdentity {
 
     @Inject
-    SecurityIdentityAssociation association;
+    CurrentIdentityAssociation association;
 
     @Override
     public Principal getPrincipal() {
@@ -57,6 +58,11 @@ public class SecurityIdentityProxy implements SecurityIdentity {
     @Override
     public Map<String, Object> getAttributes() {
         return association.getIdentity().getAttributes();
+    }
+
+    @Override
+    public Set<Permission> getPermissions() {
+        return association.getIdentity().getPermissions();
     }
 
     @Override

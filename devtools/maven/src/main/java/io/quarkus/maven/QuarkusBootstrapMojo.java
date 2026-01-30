@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
@@ -36,7 +37,10 @@ import io.quarkus.runtime.LaunchMode;
 
 public abstract class QuarkusBootstrapMojo extends AbstractMojo {
 
-    static final String CLOSE_BOOTSTRAPPED_APP = "closeBootstrappedApp";
+    static final String BOOTSTRAP_ID_PARAM = "bootstrapId";
+    static final String CLOSE_BOOTSTRAPPED_APP_PARAM = "closeBootstrappedApp";
+    static final String MODE_PARAM = "mode";
+    static final String RELOAD_POMS_PARAM = "reloadPoms";
 
     static final String NATIVE_PROFILE_NAME = "native";
 
@@ -158,12 +162,20 @@ public abstract class QuarkusBootstrapMojo extends AbstractMojo {
      * Whether to close the bootstrapped applications after the execution
      */
     @Parameter(property = "quarkusCloseBootstrappedApp")
-    private Boolean closeBootstrappedApp;
+    Boolean closeBootstrappedApp;
+
+    /**
+     * POM files from the workspace that should be reloaded from the disk instead of taken from the Maven reactor.
+     * This parameter is not supposed to be configured by a user.
+     */
+    @Parameter(property = "reloadPoms")
+    Set<File> reloadPoms = Set.of();
 
     private ArtifactKey projectId;
 
     @Override
     public void execute() throws MojoExecutionException, MojoFailureException {
+        hintEnableExtensions();
         if (!beforeExecute()) {
             return;
         }
@@ -185,6 +197,24 @@ public abstract class QuarkusBootstrapMojo extends AbstractMojo {
                     && !mavenSession().getGoals().contains("quarkus:dev")) {
                 bootstrapProvider.bootstrapper(this).close();
             }
+        }
+    }
+
+    private void hintEnableExtensions() {
+        //Make sure to only emit this warning on the "build" goal: it's too early to check the state
+        //on bootstrapSessionListener otherwise, and too much nagging is probably not useful anyway.
+        if ("build".equals(mojoExecution.getMojoDescriptor().getGoal()) && !bootstrapSessionListener.isEnabled()) {
+            super.getLog().warn("The Maven extensions for the Quarkus Maven plugin are not enabled for this build. " +
+                    "We recommend enabling this, so that the plugin can verify essential build settings have been configured as required. "
+                    +
+                    "Please enable by adding \"<extensions>true</extensions>\" in your quarkus-maven-plugin declaration; it should look like:\n"
+                    +
+                    "\n\t<plugin>\n" +
+                    "\t\t<groupId>${quarkus.platform.group-id}</groupId>\n" +
+                    "\t\t<artifactId>quarkus-maven-plugin</artifactId>\n" +
+                    "\t\t<version>${quarkus.platform.version}</version>\n" +
+                    "\t\t<extensions>true</extensions> <!-- THIS ONE -->\n" +
+                    "\t\t...\n");
         }
     }
 

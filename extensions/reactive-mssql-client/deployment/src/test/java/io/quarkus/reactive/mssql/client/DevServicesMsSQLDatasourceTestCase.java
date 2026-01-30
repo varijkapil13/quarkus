@@ -13,14 +13,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.quarkus.test.QuarkusUnitTest;
-import io.vertx.mutiny.mssqlclient.MSSQLPool;
+import io.vertx.mutiny.sqlclient.Pool;
 
 public class DevServicesMsSQLDatasourceTestCase {
 
     @RegisterExtension
     static QuarkusUnitTest test = new QuarkusUnitTest()
-            .withApplicationRoot((jar) -> jar
-                    .addAsResource("container-license-acceptance.txt"))
+            .withConfigurationResource("application.properties")
             // Expect no warnings from reactive
             .setLogRecordPredicate(record -> record.getLevel().intValue() >= Level.WARNING.intValue()
                     && record.getMessage().toLowerCase(Locale.ENGLISH).contains("reactive"))
@@ -30,7 +29,7 @@ public class DevServicesMsSQLDatasourceTestCase {
                     .isEmpty());
 
     @Inject
-    MSSQLPool pool;
+    Pool pool;
 
     @Test
     public void testDatasource() throws Exception {

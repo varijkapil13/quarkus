@@ -36,7 +36,7 @@ dependencies {
 {#for dep in dependencies}
     implementation("{dep}")
 {/for}
-    testImplementation("io.quarkus:quarkus-junit5")
+    testImplementation("io.quarkus:quarkus-junit")
 {#for dep in test-dependencies}
     testImplementation("{dep}")
 {/for}
@@ -54,7 +54,3 @@ java {
     targetCompatibility = JavaVersion.VERSION_{java.version}
 }
 {/}
-
-tasks.withType<Test> {
-    systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
-}

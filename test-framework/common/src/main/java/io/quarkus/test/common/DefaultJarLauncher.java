@@ -1,12 +1,12 @@
 package io.quarkus.test.common;
 
 import static io.quarkus.test.common.LauncherUtil.createStartedFunction;
-import static io.quarkus.test.common.LauncherUtil.updateConfigForPort;
 import static io.quarkus.test.common.LauncherUtil.waitForCapturedListeningData;
 import static io.quarkus.test.common.LauncherUtil.waitForStartedFunction;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -14,11 +14,17 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 
-import io.quarkus.test.common.http.TestHTTPResourceManager;
+import org.eclipse.microprofile.config.ConfigProvider;
+import org.jboss.logging.Logger;
+
+import io.quarkus.runtime.logging.LogRuntimeConfig;
+import io.smallrye.config.SmallRyeConfig;
 
 public class DefaultJarLauncher implements JarArtifactLauncher {
+    private static final Logger log = Logger.getLogger(DefaultJarLauncher.class);
 
     private static final String JAVA_HOME_SYS = "java.home";
     private static final String JAVA_HOME_ENV = "JAVA_HOME";
@@ -43,11 +49,12 @@ public class DefaultJarLauncher implements JarArtifactLauncher {
     private List<String> argLine;
     private Map<String, String> env;
     private Path jarPath;
+    private boolean generateAotFile;
 
     private final Map<String, String> systemProps = new HashMap<>();
     private Process quarkusProcess;
 
-    private boolean isSsl;
+    private Path logFile;
 
     @Override
     public void init(JarArtifactLauncher.JarInitContext initContext) {
@@ -58,20 +65,21 @@ public class DefaultJarLauncher implements JarArtifactLauncher {
         this.argLine = initContext.argLine();
         this.env = initContext.env();
         this.jarPath = initContext.jarPath();
+        this.generateAotFile = initContext.generateAotFile();
     }
 
-    public void start() throws IOException {
+    @Override
+    public Optional<ListeningAddress> start() throws IOException {
         start(new String[0], true);
         Function<IntegrationTestStartedNotifier.Context, IntegrationTestStartedNotifier.Result> startedFunction = createStartedFunction();
-        var logFile = PropertyTestUtil.getLogFilePath();
+        LogRuntimeConfig logRuntimeConfig = ConfigProvider.getConfig().unwrap(SmallRyeConfig.class)
+                .getConfigMapping(LogRuntimeConfig.class);
+        logFile = logRuntimeConfig.file().path().toPath();
         if (startedFunction != null) {
-            IntegrationTestStartedNotifier.Result result = waitForStartedFunction(startedFunction, quarkusProcess,
-                    waitTimeSeconds, logFile);
-            isSsl = result.isSsl();
+            waitForStartedFunction(startedFunction, quarkusProcess, waitTimeSeconds, logFile);
+            return Optional.empty();
         } else {
-            ListeningAddress result = waitForCapturedListeningData(quarkusProcess, logFile, waitTimeSeconds);
-            updateConfigForPort(result.getPort());
-            isSsl = result.isSsl();
+            return waitForCapturedListeningData(quarkusProcess, logRuntimeConfig.file().path().toPath(), waitTimeSeconds);
         }
     }
 
@@ -94,24 +102,25 @@ public class DefaultJarLauncher implements JarArtifactLauncher {
     }
 
     public void start(String[] programArgs, boolean handleIo) throws IOException {
-
-        System.setProperty("test.url", TestHTTPResourceManager.getUri());
+        SmallRyeConfig config = ConfigProvider.getConfig().unwrap(SmallRyeConfig.class);
+        LogRuntimeConfig logRuntimeConfig = config.getConfigMapping(LogRuntimeConfig.class);
+        logFile = logRuntimeConfig.file().path().toPath();
 
         List<String> args = new ArrayList<>();
         args.add(determineJavaPath());
         if (!argLine.isEmpty()) {
             args.addAll(argLine);
         }
+        if (generateAotFile) {
+            args.add("-XX:AOTCacheOutput=%s".formatted(jarPath.resolveSibling("app.aot")));
+        }
         if (HTTP_PRESENT) {
             args.add("-Dquarkus.http.port=" + httpPort);
             args.add("-Dquarkus.http.ssl-port=" + httpsPort);
-            // this won't be correct when using the random port but it's really only used by us for the rest client tests
-            // in the main module, since those tests hit the application itself
-            args.add("-Dtest.url=" + TestHTTPResourceManager.getUri());
+            args.add("-Dtest.url=" + LauncherUtil.generateTestUrl());
         }
-        Path logFile = PropertyTestUtil.getLogFilePath();
-        args.add("-Dquarkus.log.file.path=" + logFile.toAbsolutePath().toString());
-        args.add("-Dquarkus.log.file.enable=true");
+        args.add("-Dquarkus.log.file.path=" + logFile.toAbsolutePath());
+        args.add("-Dquarkus.log.file.enabled=true");
         args.add("-Dquarkus.log.category.\"io.quarkus\".level=INFO");
         if (testProfile != null) {
             args.add("-Dquarkus.profile=" + testProfile);
@@ -125,8 +134,14 @@ public class DefaultJarLauncher implements JarArtifactLauncher {
 
         System.out.println("Executing \"" + String.join(" ", args) + "\"");
 
-        Files.deleteIfExists(logFile);
-        Files.createDirectories(logFile.getParent());
+        try {
+            Files.deleteIfExists(logFile);
+            if (logFile.getParent() != null) {
+                Files.createDirectories(logFile.getParent());
+            }
+        } catch (FileSystemException e) {
+            log.warnf("Log file %s deletion failed, could happen on Windows, we can carry on.", logFile);
+        }
 
         if (handleIo) {
             quarkusProcess = LauncherUtil.launchProcessAndDrainIO(args, env);
@@ -157,17 +172,14 @@ public class DefaultJarLauncher implements JarArtifactLauncher {
     }
 
     @Override
-    public boolean listensOnSsl() {
-        return isSsl;
-    }
-
-    @Override
     public void includeAsSysProps(Map<String, String> systemProps) {
         this.systemProps.putAll(systemProps);
     }
 
     @Override
     public void close() {
+        LauncherUtil.toStdOut(logFile);
         LauncherUtil.destroyProcess(quarkusProcess);
     }
+
 }

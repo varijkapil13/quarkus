@@ -39,6 +39,9 @@ public class QuarkusExtensionPlugin implements Plugin<Project> {
 
     public static final String QUARKUS_ANNOTATION_PROCESSOR = "io.quarkus:quarkus-extension-processor";
 
+    public QuarkusExtensionPlugin() {
+    }
+
     @Override
     public void apply(Project project) {
         final QuarkusExtensionConfiguration quarkusExt = project.getExtensions().create(EXTENSION_CONFIGURATION_NAME,
@@ -102,7 +105,12 @@ public class QuarkusExtensionPlugin implements Plugin<Project> {
                         }
                     });
                 });
-                exportDeploymentClasspath(deploymentProject);
+                if (ApplicationDeploymentClasspathBuilder.isDisableComponentVariants(project)) {
+                    // This seems to override the deployment configuration that otherwise would be created
+                    // by the ApplicationDeploymentClasspathBuilder, which will not work
+                    // especially for the component variant-based approach.
+                    exportDeploymentClasspath(deploymentProject);
+                }
             }
         });
     }
@@ -111,10 +119,10 @@ public class QuarkusExtensionPlugin implements Plugin<Project> {
         DeploymentClasspathBuilder deploymentClasspathBuilder = new DeploymentClasspathBuilder(project);
         project.getConfigurations().getByName(JavaPlugin.COMPILE_CLASSPATH_CONFIGURATION_NAME).getIncoming()
                 .beforeResolve((dependencies) -> deploymentClasspathBuilder
-                        .exportDeploymentClasspath(JavaPlugin.IMPLEMENTATION_CONFIGURATION_NAME));
+                        .exportDeploymentClasspath(JavaPlugin.IMPLEMENTATION_CONFIGURATION_NAME, LaunchMode.NORMAL));
         project.getConfigurations().getByName(JavaPlugin.TEST_COMPILE_CLASSPATH_CONFIGURATION_NAME).getIncoming()
                 .beforeResolve((testDependencies) -> deploymentClasspathBuilder
-                        .exportDeploymentClasspath(JavaPlugin.TEST_IMPLEMENTATION_CONFIGURATION_NAME));
+                        .exportDeploymentClasspath(JavaPlugin.TEST_IMPLEMENTATION_CONFIGURATION_NAME, LaunchMode.TEST));
 
     }
 

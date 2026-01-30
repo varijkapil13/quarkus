@@ -18,9 +18,11 @@ import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNa
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.MULTI_VALUED_MAP;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.OFFSET_DATE_TIME;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.OFFSET_TIME;
+import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.PERIOD;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.SET;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.SORTED_SET;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.YEAR;
+import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.YEAR_MONTH;
 import static org.jboss.resteasy.reactive.common.processor.ResteasyReactiveDotNames.ZONED_DATE_TIME;
 
 import java.io.File;
@@ -80,9 +82,11 @@ import org.jboss.resteasy.reactive.server.core.parameters.converters.OffsetTimeP
 import org.jboss.resteasy.reactive.server.core.parameters.converters.OptionalConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.ParameterConverterSupplier;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.PathSegmentParamConverter;
+import org.jboss.resteasy.reactive.server.core.parameters.converters.PeriodParamConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.RuntimeResolvedConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.SetConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.SortedSetConverter;
+import org.jboss.resteasy.reactive.server.core.parameters.converters.YearMonthParamConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.YearParamConverter;
 import org.jboss.resteasy.reactive.server.core.parameters.converters.ZonedDateTimeParamConverter;
 import org.jboss.resteasy.reactive.server.mapping.URITemplate;
@@ -298,9 +302,18 @@ public class ServerEndpointIndexer
                 actualEndpointInfo,
                 existingConverters, additionalReaders, injectableBeans, hasRuntimeConverters);
         if ((injectableBean.getFieldExtractorsCount() == 0) && !injectableBean.isInjectionRequired()) {
-            throw new DeploymentException(String.format("No annotations found on fields at '%s'. "
-                    + "Annotations like `@QueryParam` should be used in fields, not in methods.",
-                    beanParamClassInfo.name()));
+            long declaredMethodsCount = beanParamClassInfo.methods().stream()
+                    .filter(m -> !m.name().equals("<init>") && !m.name().equals("<clinit>")).count();
+            if (declaredMethodsCount == 0) {
+                throw new DeploymentException(String.format(
+                        "Class %s has no fields. Parameters containers are only supported if they have at least one annotated field.",
+                        beanParamClassInfo.name()));
+            } else {
+                throw new DeploymentException(String.format("No annotations found on fields at '%s'. "
+                        + "Annotations like `@QueryParam` should be used in fields, not in methods.",
+                        beanParamClassInfo.name()));
+            }
+
         }
         fileFormNames.addAll(injectableBean.getFileFormNames());
         return injectableBean.isFormParamRequired();
@@ -373,15 +386,23 @@ public class ServerEndpointIndexer
         // records do not have field injection, we use their constructor, so field rules do not apply
         boolean applyFieldRules = !currentClassInfo.isRecord();
         for (FieldInfo field : currentClassInfo.fields()) {
+            // We don't do any injection in static fields
+            if (Modifier.isStatic(field.flags())) {
+                continue;
+            }
             Map<DotName, AnnotationInstance> annotations = new HashMap<>();
             for (AnnotationInstance i : field.annotations()) {
                 annotations.put(i.name(), i);
             }
             ServerIndexedParameter result = extractParameterInfo(currentClassInfo, actualEndpointInfo, null, existingConverters,
                     additionalReaders,
-                    annotations, field.type(), field.toString(), applyFieldRules, hasRuntimeConverters,
+                    annotations, field.type(), "%s", new Object[] { field }, applyFieldRules, hasRuntimeConverters,
                     // We don't support annotation-less path params in injectable beans: only annotations
                     Collections.emptySet(), field.name(), EMPTY_STRING_ARRAY, new HashMap<>());
+            if (currentClassInfo.isRecord() && result.getType() == ParameterType.BODY) {
+                throw new DeploymentException(
+                        "Body parameters (or non-annotated fields) are not allowed for records. Make sure to annotate your record components with @Rest* or @*Param or that they can be injected as context objects.");
+            }
             if ((result.getType() != null) && (result.getType() != ParameterType.BEAN)) {
                 //BODY means no annotation, so for fields not injectable
                 fieldExtractors.put(field, result);
@@ -623,6 +644,10 @@ public class ServerEndpointIndexer
             return new ZonedDateTimeParamConverter.Supplier(format, dateTimeFormatterProviderClassName);
         } else if (YEAR.equals(paramType)) {
             return new YearParamConverter.Supplier(format, dateTimeFormatterProviderClassName);
+        } else if (YEAR_MONTH.equals(paramType)) {
+            return new YearMonthParamConverter.Supplier(format, dateTimeFormatterProviderClassName);
+        } else if (PERIOD.equals(paramType)) {
+            return new PeriodParamConverter.Supplier();
         }
 
         throw new RuntimeException(

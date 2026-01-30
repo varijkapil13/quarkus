@@ -7,19 +7,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.stream.Collectors;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.PropertyNamingStrategies;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-
 public class StringUtils {
-    private static final String CONCAT_DELIMITER = "; ";
 
-    public static ObjectMapper getObjectMapper() {
-        final ObjectMapper mapper = (new ObjectMapper()).findAndRegisterModules();
-        mapper.registerModule(new JavaTimeModule());
-        mapper.setPropertyNamingStrategy(PropertyNamingStrategies.LOWER_CAMEL_CASE);
-        return mapper;
-    }
+    private static final String CONCAT_DELIMITER = "; ";
 
     /**
      * Anonymize sensitive contents.

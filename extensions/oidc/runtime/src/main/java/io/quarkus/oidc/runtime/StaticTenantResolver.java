@@ -1,11 +1,14 @@
 package io.quarkus.oidc.runtime;
 
 import static io.quarkus.oidc.runtime.OidcProvider.ANY_ISSUER;
+import static io.vertx.core.http.HttpHeaders.AUTHORIZATION;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
@@ -19,14 +22,17 @@ import io.quarkus.oidc.TenantResolver;
 import io.quarkus.oidc.common.runtime.OidcCommonUtils;
 import io.quarkus.vertx.http.runtime.security.ImmutablePathMatcher;
 import io.smallrye.mutiny.Uni;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
 import io.vertx.ext.web.RoutingContext;
 
 final class StaticTenantResolver {
 
     private static final Logger LOG = Logger.getLogger(StaticTenantResolver.class);
 
-    private final TenantResolver[] staticTenantResolvers;
+    private final TenantResolver[] staticTenantResolversGroup1;
     private final IssuerBasedTenantResolver issuerBasedTenantResolver;
+    private final TenantResolver[] staticTenantResolversGroup2;
 
     StaticTenantResolver(TenantConfigBean tenantConfigBean, String rootPath, boolean resolveTenantsWithIssuer,
             Instance<TenantResolver> tenantResolverInstance) {
@@ -49,24 +55,34 @@ final class StaticTenantResolver {
             staticTenantResolvers.add(pathMatchingTenantResolver);
         }
 
-        // 3. default static tenant resolver
-        if (!tenantConfigBean.getStaticTenantsConfig().isEmpty()) {
-            staticTenantResolvers.add(new DefaultStaticTenantResolver(tenantConfigBean));
-        }
+        this.staticTenantResolversGroup1 = staticTenantResolvers.toArray(new TenantResolver[0]);
 
-        this.staticTenantResolvers = staticTenantResolvers.toArray(new TenantResolver[0]);
-
-        // 4. issuer-based tenant resolver
+        // 3. issuer-based tenant resolver
         if (resolveTenantsWithIssuer) {
             this.issuerBasedTenantResolver = IssuerBasedTenantResolver.of(
                     tenantConfigBean.getStaticTenantsConfig(), tenantConfigBean.getDefaultTenant());
         } else {
             this.issuerBasedTenantResolver = null;
         }
+
+        staticTenantResolvers.clear();
+
+        // 4. header-based tenant resolver
+        var headerBasedTenantResolver = HeaderBasedTenantResolver.of(tenantConfigBean);
+        if (headerBasedTenantResolver != null) {
+            staticTenantResolvers.add(headerBasedTenantResolver);
+        }
+
+        // 5. default static tenant resolver
+        if (!tenantConfigBean.getStaticTenantsConfig().isEmpty()) {
+            staticTenantResolvers.add(new DefaultStaticTenantResolver(tenantConfigBean));
+        }
+
+        this.staticTenantResolversGroup2 = staticTenantResolvers.toArray(new TenantResolver[0]);
     }
 
     Uni<String> resolve(RoutingContext context) {
-        for (TenantResolver resolver : staticTenantResolvers) {
+        for (TenantResolver resolver : staticTenantResolversGroup1) {
             final String tenantId = resolver.resolve(context);
             if (tenantId != null) {
                 return Uni.createFrom().item(tenantId);
@@ -74,14 +90,33 @@ final class StaticTenantResolver {
         }
 
         if (issuerBasedTenantResolver != null) {
-            return issuerBasedTenantResolver.resolveTenant(context);
+            return issuerBasedTenantResolver.resolveTenant(context)
+                    .map(resolvedTenant -> {
+                        if (resolvedTenant != null) {
+                            return resolvedTenant;
+                        }
+                        for (TenantResolver resolver : staticTenantResolversGroup2) {
+                            final String tenantId = resolver.resolve(context);
+                            if (tenantId != null) {
+                                return tenantId;
+                            }
+                        }
+                        return null;
+                    });
+        }
+
+        for (TenantResolver resolver : staticTenantResolversGroup2) {
+            final String tenantId = resolver.resolve(context);
+            if (tenantId != null) {
+                return Uni.createFrom().item(tenantId);
+            }
         }
 
         return Uni.createFrom().nullItem();
     }
 
     private static final class DefaultStaticTenantResolver implements TenantResolver {
-
+        private static final String PATH_SEPARATOR = "/";
         private final TenantConfigBean tenantConfigBean;
 
         private DefaultStaticTenantResolver(TenantConfigBean tenantConfigBean) {
@@ -90,13 +125,12 @@ final class StaticTenantResolver {
 
         @Override
         public String resolve(RoutingContext context) {
-            String[] pathSegments = context.request().path().split("/");
-            if (pathSegments.length > 0) {
-                String lastPathSegment = pathSegments[pathSegments.length - 1];
-                if (tenantConfigBean.getStaticTenant(lastPathSegment) != null) {
+            String[] pathSegments = context.request().path().split(PATH_SEPARATOR);
+            for (String segment : pathSegments) {
+                if (tenantConfigBean.getStaticTenant(segment) != null) {
                     LOG.debugf(
-                            "Tenant id '%s' is selected on the '%s' request path", lastPathSegment, context.normalizedPath());
-                    return lastPathSegment;
+                            "Tenant id '%s' is selected on the '%s' request path", segment, context.normalizedPath());
+                    return segment;
                 }
             }
             return null;
@@ -170,6 +204,9 @@ final class StaticTenantResolver {
 
                 if (tenantContext.getOidcMetadata() == null) {
                     if (tenantContext.ready()) {
+                        if (isTenantWithIssuer(tenantContext)) {
+                            return getTenantId(tenantContext, context, index);
+                        }
                         return resolveTenant(context, index + 1);
                     }
 
@@ -185,7 +222,7 @@ final class StaticTenantResolver {
                                     if (throwable != null) {
                                         return resolveTenant(context, index + 1);
                                     }
-                                    if (newContext.ready() && !isTenantWithoutIssuer(newContext)) {
+                                    if (newContext.ready() && isTenantWithIssuer(newContext)) {
                                         return getTenantId(newContext, context, index);
                                     }
                                     return resolveTenant(context, index + 1);
@@ -225,10 +262,18 @@ final class StaticTenantResolver {
                 if (tokenJson != null) {
 
                     final String iss = tokenJson.getString(Claims.iss.name());
-                    if (tenantContext.getOidcMetadata().getIssuer().equals(iss)) {
-                        OidcUtils.storeExtractedBearerToken(context, token);
+                    if (iss != null && iss.equals(getIssuer(tenantContext))) {
 
                         final String tenantId = tenantContext.oidcConfig().tenantId().get();
+
+                        if (!requiredClaimsMatch(tenantContext.oidcConfig().token().requiredClaims(), tokenJson)) {
+                            LOG.debugf(
+                                    "OIDC tenant '%s' issuer matches the token issuer '%s' but does not match the token required claims",
+                                    tenantId, iss);
+                            return null;
+                        }
+
+                        OidcUtils.storeExtractedBearerToken(context, token);
                         LOG.debugf("Resolved the '%s' OIDC tenant based on the matching issuer '%s'", tenantId, iss);
                         return tenantId;
                     }
@@ -237,9 +282,53 @@ final class StaticTenantResolver {
             return null;
         }
 
+        private static boolean requiredClaimsMatch(Map<String, Set<String>> requiredClaims, JsonObject tokenJson) {
+            for (Map.Entry<String, Set<String>> entry : requiredClaims.entrySet()) {
+                Set<String> requiredClaimSet = entry.getValue();
+                String claimName = entry.getKey();
+                if (requiredClaimSet.size() == 1) {
+                    String actualClaimValueAsStr;
+                    try {
+                        actualClaimValueAsStr = tokenJson.getString(claimName);
+                    } catch (Exception ex) {
+                        actualClaimValueAsStr = null;
+                    }
+                    if (actualClaimValueAsStr != null && requiredClaimSet.contains(actualClaimValueAsStr)) {
+                        continue;
+                    }
+                }
+                final JsonArray actualClaimValues;
+                try {
+                    actualClaimValues = tokenJson.getJsonArray(claimName);
+                } catch (Exception e) {
+                    return false;
+                }
+                if (actualClaimValues == null) {
+                    return false;
+                }
+                outer: for (String requiredClaimValue : requiredClaimSet) {
+                    for (int i = 0; i < actualClaimValues.size(); i++) {
+                        try {
+                            String actualClaimValue = actualClaimValues.getString(i);
+                            if (requiredClaimValue.equals(actualClaimValue)) {
+                                continue outer;
+                            }
+                        } catch (Exception ignored) {
+                            // try next actual claim value
+                        }
+                    }
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static boolean isTenantWithoutIssuer(TenantConfigContext tenantContext) {
-            return tenantContext.getOidcMetadata().getIssuer() == null
-                    || ANY_ISSUER.equals(tenantContext.getOidcMetadata().getIssuer());
+            return getIssuer(tenantContext) == null;
+        }
+
+        private static boolean isTenantWithIssuer(TenantConfigContext tenantContext) {
+            return getIssuer(tenantContext) != null;
         }
 
         private static IssuerBasedTenantResolver of(Map<String, TenantConfigContext> tenantConfigContexts) {
@@ -253,8 +342,7 @@ final class StaticTenantResolver {
                         detectedTenantWithoutMetadata = true;
                         contextsWithIssuer.add(context);
                         tenantToRetry.put(context.oidcConfig().tenantId().get(), new AtomicBoolean(true));
-                    } else if (context.getOidcMetadata().getIssuer() != null
-                            && !ANY_ISSUER.equals(context.getOidcMetadata().getIssuer())) {
+                    } else if (isTenantWithIssuer(context)) {
                         contextsWithIssuer.add(context);
                     }
                 }
@@ -283,6 +371,72 @@ final class StaticTenantResolver {
                 return null;
             }
         }
+
+        private static String getIssuer(TenantConfigContext tenantContext) {
+            if (tenantContext.getOidcMetadata() != null) {
+                String issuer = tenantContext.getOidcMetadata().getIssuer();
+                if (issuer != null && isNotAnyIssuer(issuer)) {
+                    return issuer;
+                }
+            } else if (tenantContext.oidcConfig() != null && tenantContext.oidcConfig().token().issuer()
+                    .filter(IssuerBasedTenantResolver::isNotAnyIssuer).isPresent()) {
+                return tenantContext.oidcConfig().token().issuer().get();
+            }
+            return null;
+        }
+
+        private static boolean isNotAnyIssuer(String issuer) {
+            return !ANY_ISSUER.equals(issuer);
+        }
     }
 
+    private static final class HeaderBasedTenantResolver implements TenantResolver {
+
+        private final Map<String, String> headerNameToTenantId;
+
+        private HeaderBasedTenantResolver(Map<String, String> headerNameToTenantId) {
+            this.headerNameToTenantId = Map.copyOf(headerNameToTenantId);
+        }
+
+        @Override
+        public String resolve(RoutingContext context) {
+            for (String headerName : context.request().headers().names()) {
+                String tenantId = headerNameToTenantId.get(headerName);
+                if (tenantId != null) {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debugf("Resolved the '%s' OIDC tenant based on the matching header '%s'", tenantId, headerName);
+                    }
+                    return tenantId;
+                }
+            }
+            return null;
+        }
+
+        private static TenantResolver of(TenantConfigBean tenantConfigBean) {
+            var tenantsWitEnabledHeaderResolution = tenantConfigBean.getStaticTenantsConfig().values().stream()
+                    .map(TenantConfigContext::getOidcTenantConfig)
+                    .filter(Objects::nonNull)
+                    .filter(c -> c.token().header().isPresent())
+                    .filter(c -> !AUTHORIZATION.toString().equalsIgnoreCase(c.token().header().get()))
+                    .toList();
+            if (tenantsWitEnabledHeaderResolution.isEmpty()) {
+                return null;
+            }
+            var headerToTenant = new HashMap<String, String>();
+            for (OidcTenantConfig tc : tenantsWitEnabledHeaderResolution) {
+                String headerName = tc.token().header().get();
+                String tenantId = tc.tenantId().get();
+                String previousTenantId = headerToTenant.putIfAbsent(headerName, tenantId);
+                if (previousTenantId != null) {
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debugf("OIDC tenants '%s' and '%s' are using the same custom HTTP header '%s'. " +
+                                "The '%s' tenant will not be resolved based on the custom HTTP header.", tenantId,
+                                previousTenantId, headerName, tenantId);
+                    }
+                    return null;
+                }
+            }
+            return new HeaderBasedTenantResolver(headerToTenant);
+        }
+    }
 }

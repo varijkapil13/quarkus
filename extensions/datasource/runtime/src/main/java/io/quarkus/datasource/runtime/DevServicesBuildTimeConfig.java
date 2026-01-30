@@ -1,5 +1,6 @@
 package io.quarkus.datasource.runtime;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -25,11 +26,21 @@ public interface DevServicesBuildTimeConfig {
 
     /**
      * The container image name for container-based Dev Service providers.
-     * <p>
+     *
      * This has no effect if the provider is not a container-based database, such as H2 or Derby.
+     *
+     * Defaults depend on the configured `datasource`:
+     *
+     * * DB2: `{db2-image}`
+     * * MariaDB: `{mariadb-image}`
+     * * Microsoft SQL Server: `{mssql-image}`
+     * * MySQL: `{mysql-image}`
+     * * Oracle Express Edition: `{oracle-image}`
+     * * PostgreSQL: `{postgres-image}`
+     *
+     * @asciidoclet
      */
-    @WithConverter(TrimmedStringConverter.class)
-    Optional<String> imageName();
+    Optional<@WithConverter(TrimmedStringConverter.class) String> imageName();
 
     /**
      * Environment variables that are passed to the container.
@@ -64,13 +75,12 @@ public interface DevServicesBuildTimeConfig {
      * <p>
      * This has no effect if the provider is not a container-based database, such as H2 or Derby.
      */
-    @WithConverter(TrimmedStringConverter.class)
-    Optional<String> command();
+    Optional<@WithConverter(TrimmedStringConverter.class) String> command();
 
     /**
      * The database name to use if this Dev Service supports overriding it.
      */
-    Optional<String> dbName();
+    Optional<@WithConverter(TrimmedStringConverter.class) String> dbName();
 
     /**
      * The username to use if this Dev Service supports overriding it.
@@ -83,11 +93,19 @@ public interface DevServicesBuildTimeConfig {
     Optional<String> password();
 
     /**
-     * The path to a SQL script to be loaded from the classpath and applied to the Dev Service database.
+     * The paths to SQL scripts to be loaded from the classpath and applied to the Dev Service database.
      * <p>
      * This has no effect if the provider is not a container-based database, such as H2 or Derby.
      */
-    Optional<String> initScriptPath();
+    Optional<List<@WithConverter(TrimmedStringConverter.class) String>> initScriptPath();
+
+    /**
+     * The paths to SQL scripts to be loaded from the classpath and applied to the Dev Service database using the SYS privileged
+     * user.
+     * Not all databases provide a privileged user. In these cases, the property is ignored.
+     * This has no effect if the provider is not a container-based database, such as H2 or Derby.
+     */
+    Optional<List<@WithConverter(TrimmedStringConverter.class) String>> initPrivilegedScriptPath();
 
     /**
      * The volumes to be mapped to the container.

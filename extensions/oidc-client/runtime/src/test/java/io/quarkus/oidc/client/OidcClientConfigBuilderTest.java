@@ -26,7 +26,12 @@ public class OidcClientConfigBuilderTest {
     @Test
     public void testDefaultValues() {
         var config = OidcClientConfig.builder().id("default-test").build();
+        testDefaultValues(config);
+        config = new OidcClientConfigBuilder().id("default-test").build();
+        testDefaultValues(config);
+    }
 
+    private static void testDefaultValues(OidcClientConfig config) {
         // OidcClientConfig methods
         assertEquals("default-test", config.id().orElse(null));
         assertTrue(config.clientEnabled());
@@ -191,6 +196,7 @@ public class OidcClientConfigBuilderTest {
                 .followRedirects(false)
                 .proxy("need", 55, "no", "education")
                 .tlsConfigurationName("Teacher!")
+                .proxyConfigurationName("Kreacher!")
                 .build();
 
         // OidcClientConfig methods
@@ -296,6 +302,7 @@ public class OidcClientConfigBuilderTest {
         assertEquals("education", config.proxy().password().orElse(null));
         assertNotNull(config.tls());
         assertEquals("Teacher!", config.tls().tlsConfigurationName().orElse(null));
+        assertEquals("Kreacher!", config.proxy().proxyConfigurationName().orElse(null));
         assertTrue(config.tls().verification().isEmpty());
         assertTrue(config.tls().keyStoreFile().isEmpty());
         assertTrue(config.tls().keyStoreFileType().isEmpty());
@@ -629,6 +636,7 @@ public class OidcClientConfigBuilderTest {
                 .followRedirects(false)
                 .proxy("need", 55, "no", "education")
                 .tlsConfigurationName("Teacher!")
+                .proxyConfigurationName("Kreacher!")
                 .build();
         var newConfig = OidcClientConfig.builder(previousConfig)
                 .discoveryEnabled(true)
@@ -655,6 +663,7 @@ public class OidcClientConfigBuilderTest {
         assertEquals("boarder", newConfig.proxy().password().orElse(null));
         assertNotNull(newConfig.tls());
         assertEquals("Teacher!", newConfig.tls().tlsConfigurationName().orElse(null));
+        assertEquals("Kreacher!", newConfig.proxy().proxyConfigurationName().orElse(null));
         assertTrue(newConfig.tls().verification().isEmpty());
         assertTrue(newConfig.tls().keyStoreFile().isEmpty());
         assertTrue(newConfig.tls().keyStoreFileType().isEmpty());

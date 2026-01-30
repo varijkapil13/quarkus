@@ -93,13 +93,22 @@ public abstract class OpenContainerPathTree extends PathTreeWithManifest impleme
 
     @Override
     public Collection<Path> getRoots() {
-        return List.of(getRootPath());
+        final Path rootPath = getRootPath();
+        if (rootPath == null) {
+            throw new RuntimeException("rootPath is null for " + getContainerPath());
+        }
+        return List.of(rootPath);
     }
 
     @Override
     public void walk(PathVisitor visitor) {
-        PathTreeVisit.walk(getRootPath(), getRootPath(), getRootPath(), pathFilter, getMultiReleaseMapping(),
+        final Path rootPath = getRootPath();
+        if (!Files.exists(rootPath)) {
+            return;
+        }
+        PathTreeVisit.walk(rootPath, rootPath, rootPath, pathFilter, getMultiReleaseMapping(),
                 visitor);
+
     }
 
     @Override
@@ -185,5 +194,10 @@ public abstract class OpenContainerPathTree extends PathTreeWithManifest impleme
         return Objects.equals(getContainerPath(), other.getContainerPath())
                 && Objects.equals(pathFilter, other.pathFilter)
                 && manifestEnabled == other.manifestEnabled;
+    }
+
+    @Override
+    public String toString() {
+        return getContainerPath().toString();
     }
 }

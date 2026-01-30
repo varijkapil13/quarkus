@@ -1,16 +1,16 @@
 package io.quarkus.hibernate.reactive.panache.kotlin.runtime
 
-import io.quarkus.hibernate.reactive.panache.common.runtime.AbstractJpaOperations
+import io.quarkus.hibernate.reactive.panache.common.runtime.AbstractManagedJpaOperations
 import io.smallrye.mutiny.Uni
 import org.hibernate.reactive.mutiny.Mutiny
 
-class KotlinJpaOperations : AbstractJpaOperations<PanacheQueryImpl<*>>() {
+class KotlinJpaOperations : AbstractManagedJpaOperations<PanacheQueryImpl<*>>() {
     override fun createPanacheQuery(
         session: Uni<Mutiny.Session>,
         query: String,
         originalQuery: String?,
         orderBy: String?,
-        paramsArrayOrMap: Any?
+        paramsArrayOrMap: Any?,
     ) = PanacheQueryImpl<Any>(session, query, originalQuery, orderBy, paramsArrayOrMap)
 
     override fun list(query: PanacheQueryImpl<*>): Uni<MutableList<*>> =

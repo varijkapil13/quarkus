@@ -3,7 +3,6 @@ package io.quarkus.runner.bootstrap;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -12,7 +11,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,11 +47,13 @@ import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
 import io.quarkus.deployment.builditem.LiveReloadBuildItem;
 import io.quarkus.deployment.builditem.MainClassBuildItem;
 import io.quarkus.deployment.builditem.TransformedClassesBuildItem;
+import io.quarkus.deployment.jvm.ResolvedJVMRequirements;
 import io.quarkus.deployment.pkg.builditem.ArtifactResultBuildItem;
 import io.quarkus.deployment.pkg.builditem.BuildSystemTargetBuildItem;
 import io.quarkus.deployment.pkg.builditem.DeploymentResultBuildItem;
 import io.quarkus.deployment.pkg.builditem.JarBuildItem;
 import io.quarkus.deployment.pkg.builditem.NativeImageBuildItem;
+import io.quarkus.deployment.pkg.steps.NativeImageBuildStep;
 import io.quarkus.deployment.sbom.SbomBuildItem;
 import io.quarkus.dev.spi.DevModeType;
 import io.quarkus.runtime.LaunchMode;
@@ -65,7 +68,7 @@ public class AugmentActionImpl implements AugmentAction {
     private static final Class[] NON_NORMAL_MODE_OUTPUTS = { GeneratedClassBuildItem.class,
             GeneratedResourceBuildItem.class, ApplicationClassNameBuildItem.class,
             MainClassBuildItem.class, GeneratedFileSystemResourceHandledBuildItem.class,
-            TransformedClassesBuildItem.class };
+            TransformedClassesBuildItem.class, ResolvedJVMRequirements.class };
 
     private final QuarkusBootstrap quarkusBootstrap;
     private final CuratedApplication curatedApplication;
@@ -110,6 +113,10 @@ public class AugmentActionImpl implements AugmentAction {
                 break;
             case PROD:
                 launchMode = LaunchMode.NORMAL;
+                devModeType = null;
+                break;
+            case RUN:
+                launchMode = LaunchMode.RUN;
                 devModeType = null;
                 break;
             case TEST:
@@ -190,8 +197,7 @@ public class AugmentActionImpl implements AugmentAction {
             if (artifactResultBuildItems.isEmpty()) {
                 throw new IllegalStateException("No artifact results were produced");
             }
-            ArtifactResultBuildItem lastResult = artifactResultBuildItems.get(artifactResultBuildItems.size() - 1);
-            writeArtifactResultMetadataFile(buildSystemTargetBuildItem, lastResult);
+            writeArtifactResultMetadataFile(buildSystemTargetBuildItem, artifactResultBuildItems);
 
             return new AugmentResult(artifactResultBuildItems.stream()
                     .map(a -> new ArtifactResult(a.getPath(), a.getType(), a.getMetadata()))
@@ -227,7 +233,7 @@ public class AugmentActionImpl implements AugmentAction {
                         }
                         File sourceFile = new File(debugPath, i.getName() + ".zig");
                         sourceFile.getParentFile().mkdirs();
-                        Files.write(sourceFile.toPath(), i.getSource().getBytes(StandardCharsets.UTF_8),
+                        Files.writeString(sourceFile.toPath(), i.getSource(),
                                 StandardOpenOption.CREATE);
                         log.infof("Wrote source: %s", sourceFile.getAbsolutePath());
                     } else {
@@ -241,14 +247,28 @@ public class AugmentActionImpl implements AugmentAction {
     }
 
     private void writeArtifactResultMetadataFile(BuildSystemTargetBuildItem outputTargetBuildItem,
-            ArtifactResultBuildItem lastResult) {
+            List<ArtifactResultBuildItem> artifactResultBuildItems) {
+        ArtifactResultBuildItem effectiveArtifact = effectiveArtifact(artifactResultBuildItems);
         Path quarkusArtifactMetadataPath = outputTargetBuildItem.getOutputDirectory().resolve("quarkus-artifact.properties");
         Properties properties = new Properties();
-        properties.put("type", lastResult.getType());
-        if (lastResult.getPath() != null) {
-            properties.put("path", outputTargetBuildItem.getOutputDirectory().relativize(lastResult.getPath()).toString());
+        properties.put("type", effectiveArtifact.getType());
+        if (effectiveArtifact.getPath() != null) {
+            properties.put("path", artifactPathForResultMetadata(outputTargetBuildItem, effectiveArtifact));
+        } else {
+            if (effectiveArtifact.getType().endsWith("-container")) {
+                // in this case we write "path" as to contain the path to the artifact from which the container was built
+                try {
+                    ArtifactResultBuildItem baseArtifact = artifactResultBuildItems.get(artifactResultBuildItems.size() - 2);
+                    if (baseArtifact.getPath() != null) {
+                        properties.put("path", artifactPathForResultMetadata(outputTargetBuildItem, baseArtifact));
+                    }
+                } catch (IndexOutOfBoundsException e) {
+                    // this should never happen really as a container is always built from some other artifact
+                    log.debug(e);
+                }
+            }
         }
-        Map<String, String> metadata = lastResult.getMetadata();
+        Map<String, String> metadata = effectiveArtifact.getMetadata();
         if (metadata != null) {
             for (Map.Entry<String, String> entry : metadata.entrySet()) {
                 properties.put("metadata." + entry.getKey(), entry.getValue());
@@ -259,6 +279,31 @@ public class AugmentActionImpl implements AugmentAction {
         } catch (IOException e) {
             log.debug("Unable to write artifact result metadata file", e);
         }
+    }
+
+    private ArtifactResultBuildItem effectiveArtifact(List<ArtifactResultBuildItem> artifactResultBuildItems) {
+        // the native artifact should be considered first in case we build both a jar and a native image
+        Optional<ArtifactResultBuildItem> nativeArtifact = artifactResultBuildItems.stream()
+                .filter(a -> NativeImageBuildStep.ARTIFACT_RESULT_TYPE.equals(a.getType()))
+                .findFirst();
+        if (nativeArtifact.isPresent()) {
+            return nativeArtifact.get();
+        }
+
+        ListIterator<ArtifactResultBuildItem> li = artifactResultBuildItems.listIterator(artifactResultBuildItems.size());
+        while (li.hasPrevious()) {
+            ArtifactResultBuildItem result = li.previous();
+            if ("appCDS".equals(result.getType())) {
+                continue;
+            }
+            return result;
+        }
+        throw new IllegalStateException("Unable to locate effective artifact");
+    }
+
+    private static String artifactPathForResultMetadata(BuildSystemTargetBuildItem outputTargetBuildItem,
+            ArtifactResultBuildItem artifactResultBuildItem) {
+        return outputTargetBuildItem.getOutputDirectory().relativize(artifactResultBuildItem.getPath()).toString();
     }
 
     @Override

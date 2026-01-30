@@ -1,11 +1,6 @@
 package io.quarkus.bootstrap;
 
-import static io.quarkus.bootstrap.util.BootstrapUtils.readAppModelWithWorkspaceId;
-import static io.quarkus.bootstrap.util.BootstrapUtils.writeAppModelWithWorkspaceId;
-
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.ObjectInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -18,6 +13,7 @@ import java.util.Set;
 
 import org.jboss.logging.Logger;
 
+import io.quarkus.bootstrap.app.ApplicationModelSerializer;
 import io.quarkus.bootstrap.app.CurationResult;
 import io.quarkus.bootstrap.model.ApplicationModel;
 import io.quarkus.bootstrap.resolver.AppModelResolver;
@@ -25,7 +21,6 @@ import io.quarkus.bootstrap.resolver.AppModelResolverException;
 import io.quarkus.bootstrap.resolver.BootstrapAppModelResolver;
 import io.quarkus.bootstrap.resolver.maven.BootstrapMavenContext;
 import io.quarkus.bootstrap.resolver.maven.BootstrapMavenContextConfig;
-import io.quarkus.bootstrap.resolver.maven.IncubatingApplicationModelResolver;
 import io.quarkus.bootstrap.resolver.maven.MavenArtifactResolver;
 import io.quarkus.bootstrap.resolver.maven.workspace.LocalProject;
 import io.quarkus.bootstrap.resolver.maven.workspace.LocalWorkspace;
@@ -172,12 +167,10 @@ public class BootstrapAppModelFactory {
                 .setDevMode(devMode);
         var project = artifactResolver.getMavenContext().getCurrentProject();
         if (project != null) {
-            final Properties modelProps = project.getModelBuildingResult() == null
+            final Properties modelProps = project.getEffectiveModel() == null
                     ? project.getRawModel().getProperties()
-                    : project.getModelBuildingResult().getEffectiveModel().getProperties();
-            appModelResolver.setIncubatingModelResolver(IncubatingApplicationModelResolver.isIncubatingEnabled(modelProps)
-                    || devMode
-                            && !IncubatingApplicationModelResolver.isIncubatingModelResolverProperty(modelProps, "false"));
+                    : project.getEffectiveModel().getProperties();
+            appModelResolver.setLegacyModelResolver(BootstrapAppModelResolver.isLegacyModelResolver(modelProps));
         }
         return appModelResolver;
     }
@@ -255,10 +248,7 @@ public class BootstrapAppModelFactory {
                 if (Files.exists(cachedCpPath)
                         && workspace.getLastModified() < Files.getLastModifiedTime(cachedCpPath).toMillis()) {
                     try {
-                        final ApplicationModel appModel = readAppModelWithWorkspaceId(cachedCpPath, workspace.getId());
-                        if (appModel != null) {
-                            return new CurationResult(appModel);
-                        }
+                        return new CurationResult(ApplicationModelSerializer.deserialize(cachedCpPath));
                     } catch (IOException e) {
                         log.warn("Failed to read deployment classpath cache from " + cachedCpPath + " for "
                                 + appArtifact, e);
@@ -270,7 +260,7 @@ public class BootstrapAppModelFactory {
             if (cachedCpPath != null) {
                 Files.createDirectories(cachedCpPath.getParent());
                 try {
-                    writeAppModelWithWorkspaceId(curationResult.getApplicationModel(), workspace.getId(), cachedCpPath);
+                    ApplicationModelSerializer.serialize(curationResult.getApplicationModel(), cachedCpPath);
                 } catch (IOException e) {
                     log.warn("Failed to write classpath cache", e);
                 }
@@ -299,9 +289,9 @@ public class BootstrapAppModelFactory {
         if (serializedModel != null) {
             final Path p = Paths.get(serializedModel);
             if (Files.exists(p)) {
-                try (InputStream existing = Files.newInputStream(p)) {
-                    return new CurationResult((ApplicationModel) new ObjectInputStream(existing).readObject());
-                } catch (IOException | ClassNotFoundException e) {
+                try {
+                    return new CurationResult(ApplicationModelSerializer.deserialize(p));
+                } catch (IOException e) {
                     log.error("Failed to load serialized app mode", e);
                 }
                 IoUtils.recursiveDelete(p);
@@ -367,11 +357,11 @@ public class BootstrapAppModelFactory {
     }
 
     private Path resolveCachedCpPath(LocalProject project) {
-        if (devMode) {
-            return BootstrapUtils.resolveSerializedAppModelPath(project.getOutputDir());
-        }
         if (test) {
             return BootstrapUtils.getSerializedTestAppModelPath(project.getOutputDir());
+        }
+        if (devMode) {
+            return BootstrapUtils.resolveSerializedAppModelPath(project.getOutputDir());
         }
         return project.getOutputDir().resolve(QUARKUS).resolve(BOOTSTRAP).resolve(APP_MODEL_DAT);
     }

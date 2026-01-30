@@ -19,6 +19,7 @@ import org.jose4j.lang.UnresolvableKeyException;
 import io.quarkus.oidc.OidcTenantConfig;
 import io.quarkus.oidc.common.OidcRequestContextProperties;
 import io.quarkus.runtime.ShutdownEvent;
+import io.quarkus.security.AuthenticationFailedException;
 import io.quarkus.security.credential.TokenCredential;
 import io.smallrye.mutiny.Uni;
 import io.vertx.core.Vertx;
@@ -30,11 +31,11 @@ public class DynamicVerificationKeyResolver {
             HeaderParameterNames.X509_CERTIFICATE_SHA256_THUMBPRINT,
             HeaderParameterNames.X509_CERTIFICATE_THUMBPRINT);
 
-    private final OidcProviderClient client;
+    private final OidcProviderClientImpl client;
     private final MemoryCache<Key> cache;
     final CertChainPublicKeyResolver chainResolverFallback;
 
-    public DynamicVerificationKeyResolver(OidcProviderClient client, OidcTenantConfig config) {
+    public DynamicVerificationKeyResolver(OidcProviderClientImpl client, OidcTenantConfig config) {
         this.client = client;
         this.cache = new MemoryCache<Key>(client.getVertx(), config.jwks().cleanUpTimerInterval(),
                 config.jwks().cacheTimeToLive(), config.jwks().cacheSize());
@@ -47,6 +48,10 @@ public class DynamicVerificationKeyResolver {
 
     public Uni<VerificationKeyResolver> resolve(TokenCredential tokenCred) {
         JsonObject headers = OidcUtils.decodeJwtHeaders(tokenCred.getToken());
+        if (headers == null) {
+            LOG.debug("Invalid JWT token format");
+            return Uni.createFrom().failure(new AuthenticationFailedException());
+        }
         Key key = findKeyInTheCache(headers);
         if (key != null) {
             return Uni.createFrom().item(new SingleKeyVerificationKeyResolver(key));

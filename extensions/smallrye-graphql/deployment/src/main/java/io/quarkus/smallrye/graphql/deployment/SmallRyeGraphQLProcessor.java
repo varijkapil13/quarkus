@@ -1,7 +1,5 @@
 package io.quarkus.smallrye.graphql.deployment;
 
-import static io.smallrye.graphql.schema.helper.TypeAutoNameStrategy.valueOf;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +18,6 @@ import java.util.concurrent.SubmissionPublisher;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import org.eclipse.microprofile.config.ConfigProvider;
 import org.jboss.jandex.AnnotationInstance;
 import org.jboss.jandex.AnnotationValue;
 import org.jboss.jandex.ClassInfo;
@@ -32,8 +29,10 @@ import org.jboss.logging.Logger;
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanContainerBuildItem;
 import io.quarkus.arc.deployment.BeanDefiningAnnotationBuildItem;
+import io.quarkus.arc.deployment.KnownCompatibleBeanArchiveBuildItem;
 import io.quarkus.arc.deployment.UnremovableBeanBuildItem;
 import io.quarkus.arc.processor.BuiltinScope;
+import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.Capability;
 import io.quarkus.deployment.Feature;
@@ -43,6 +42,7 @@ import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.Consume;
 import io.quarkus.deployment.annotations.ExecutionTime;
 import io.quarkus.deployment.annotations.Record;
+import io.quarkus.deployment.builditem.AdditionalIndexedClassesBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.HotDeploymentWatchedFileBuildItem;
@@ -69,9 +69,7 @@ import io.quarkus.smallrye.graphql.runtime.SmallRyeGraphQLConfig;
 import io.quarkus.smallrye.graphql.runtime.SmallRyeGraphQLConfigMapping;
 import io.quarkus.smallrye.graphql.runtime.SmallRyeGraphQLLocaleResolver;
 import io.quarkus.smallrye.graphql.runtime.SmallRyeGraphQLRecorder;
-import io.quarkus.smallrye.graphql.runtime.SmallRyeGraphQLRuntimeConfig;
 import io.quarkus.vertx.http.deployment.BodyHandlerBuildItem;
-import io.quarkus.vertx.http.deployment.FilterBuildItem;
 import io.quarkus.vertx.http.deployment.HttpRootPathBuildItem;
 import io.quarkus.vertx.http.deployment.NonApplicationRootPathBuildItem;
 import io.quarkus.vertx.http.deployment.RouteBuildItem;
@@ -79,7 +77,8 @@ import io.quarkus.vertx.http.deployment.WebsocketSubProtocolsBuildItem;
 import io.quarkus.vertx.http.deployment.webjar.WebJarBuildItem;
 import io.quarkus.vertx.http.deployment.webjar.WebJarResourcesFilter;
 import io.quarkus.vertx.http.deployment.webjar.WebJarResultsBuildItem;
-import io.quarkus.vertx.http.runtime.HttpBuildTimeConfig;
+import io.quarkus.vertx.http.runtime.VertxHttpBuildTimeConfig;
+import io.quarkus.vertx.http.runtime.security.SecurityHandlerPriorities;
 import io.smallrye.config.Converters;
 import io.smallrye.graphql.api.AdaptWith;
 import io.smallrye.graphql.api.Deprecated;
@@ -171,7 +170,7 @@ public class SmallRyeGraphQLProcessor {
     private static final List<String> SUPPORTED_WEBSOCKET_SUBPROTOCOLS = List.of(SUBPROTOCOL_GRAPHQL_WS,
             SUBPROTOCOL_GRAPHQL_TRANSPORT_WS);
 
-    private static final int GRAPHQL_WEBSOCKET_HANDLER_ORDER = (-1 * FilterBuildItem.AUTHORIZATION) + 1;
+    private static final int GRAPHQL_WEBSOCKET_HANDLER_ORDER = (-1 * SecurityHandlerPriorities.AUTHORIZATION) + 1;
 
     private static final String GRAPHQL_MEDIA_TYPE = "application/graphql+json";
 
@@ -359,16 +358,15 @@ public class SmallRyeGraphQLProcessor {
             Optional<GraphQLDevUILogBuildItem> graphQLDevUILogBuildItem) {
 
         activateFederation(graphQLConfig, systemPropertyProducer, graphQLFinalIndexBuildItem);
-        graphQLConfig.extraScalars.ifPresent(this::registerExtraScalarsInSchema);
+        graphQLConfig.extraScalars().ifPresent(this::registerExtraScalarsInSchema);
         Schema schema = SchemaBuilder.build(graphQLFinalIndexBuildItem.getFinalIndex(),
-                Converters.getImplicitConverter(TypeAutoNameStrategy.class).convert(graphQLConfig.autoNameStrategy));
+                Converters.getImplicitConverter(TypeAutoNameStrategy.class).convert(graphQLConfig.autoNameStrategy()));
 
         Optional publisher = Optional.empty();
         if (graphQLDevUILogBuildItem.isPresent()) {
             publisher = Optional.of(graphQLDevUILogBuildItem.get().getPublisher());
         }
-        RuntimeValue<Boolean> initialized = recorder.createExecutionService(beanContainer.getValue(), schema, graphQLConfig,
-                publisher);
+        RuntimeValue<Boolean> initialized = recorder.createExecutionService(beanContainer.getValue(), schema, publisher);
         graphQLInitializedProducer.produce(new SmallRyeGraphQLInitializedBuildItem(initialized));
 
         // Make sure the complex object from the application can work in native mode
@@ -388,6 +386,10 @@ public class SmallRyeGraphQLProcessor {
             switch (extraScalar) {
                 case UUID:
                     Scalars.addUuid();
+                case OBJECT:
+                    Scalars.addObject();
+                case JSON:
+                    Scalars.addJson();
             }
         }
     }
@@ -402,10 +404,10 @@ public class SmallRyeGraphQLProcessor {
             SmallRyeGraphQLConfig graphQLConfig) {
 
         Handler<RoutingContext> schemaHandler = recorder.schemaHandler(graphQLInitializedBuildItem.getInitialized(),
-                graphQLConfig.schemaAvailable);
+                graphQLConfig.schemaAvailable());
 
         routeProducer.produce(httpRootPathBuildItem.routeBuilder()
-                .nestedRoute(graphQLConfig.rootPath, SCHEMA_PATH)
+                .nestedRoute(graphQLConfig.rootPath(), SCHEMA_PATH)
                 .handler(schemaHandler)
                 .displayOnNotFoundPage("MicroProfile GraphQL Schema")
                 .build());
@@ -426,7 +428,7 @@ public class SmallRyeGraphQLProcessor {
             SmallRyeGraphQLConfig graphQLConfig,
             BeanContainerBuildItem beanContainer,
             BuildProducer<WebsocketSubProtocolsBuildItem> webSocketSubProtocols,
-            HttpBuildTimeConfig httpBuildTimeConfig) {
+            VertxHttpBuildTimeConfig httpBuildTimeConfig) {
 
         /*
          * <em>Ugly Hack</em>
@@ -449,12 +451,12 @@ public class SmallRyeGraphQLProcessor {
                         runBlocking);
 
         HttpRootPathBuildItem.Builder subscriptionsBuilder = httpRootPathBuildItem.routeBuilder()
-                .orderedRoute(graphQLConfig.rootPath, GRAPHQL_WEBSOCKET_HANDLER_ORDER)
+                .orderedRoute(graphQLConfig.rootPath(), GRAPHQL_WEBSOCKET_HANDLER_ORDER)
                 .handler(graphqlOverWebsocketHandler);
         routeProducer.produce(subscriptionsBuilder.build());
 
         // WebSocket subprotocols
-        graphQLConfig.websocketSubprotocols.ifPresentOrElse(subprotocols -> {
+        graphQLConfig.websocketSubprotocols().ifPresentOrElse(subprotocols -> {
             for (String subprotocol : subprotocols) {
                 if (!SUPPORTED_WEBSOCKET_SUBPROTOCOLS.contains(subprotocol)) {
                     throw new IllegalArgumentException("Unknown websocket subprotocol: " + subprotocol);
@@ -470,16 +472,14 @@ public class SmallRyeGraphQLProcessor {
         });
 
         // Queries and Mutations
-        boolean allowGet = getBooleanConfigValue(ConfigKey.ALLOW_GET, false);
-        boolean allowQueryParametersOnPost = getBooleanConfigValue(ConfigKey.ALLOW_POST_WITH_QUERY_PARAMETERS, false);
-        boolean allowCompression = httpBuildTimeConfig.enableCompression && httpBuildTimeConfig.compressMediaTypes
+        boolean allowCompression = httpBuildTimeConfig.enableCompression() && httpBuildTimeConfig.compressMediaTypes()
                 .map(mediaTypes -> mediaTypes.contains(GRAPHQL_MEDIA_TYPE))
                 .orElse(false);
         Handler<RoutingContext> executionHandler = recorder.executionHandler(graphQLInitializedBuildItem.getInitialized(),
-                allowGet, allowQueryParametersOnPost, runBlocking, allowCompression);
+                runBlocking, allowCompression);
 
         HttpRootPathBuildItem.Builder requestBuilder = httpRootPathBuildItem.routeBuilder()
-                .routeFunction(graphQLConfig.rootPath, recorder.routeFunction(bodyHandlerBuildItem.getHandler()))
+                .routeFunction(graphQLConfig.rootPath(), recorder.routeFunction(bodyHandlerBuildItem.getHandler()))
                 .handler(executionHandler)
                 .routeConfigKey("quarkus.smallrye-graphql.root-path")
                 .displayOnNotFoundPage("MicroProfile GraphQL Endpoint");
@@ -516,14 +516,10 @@ public class SmallRyeGraphQLProcessor {
     }
 
     private boolean shouldRunBlockingRoute(SmallRyeGraphQLConfig graphQLConfig) {
-        if (graphQLConfig.nonBlockingEnabled.isPresent()) {
-            return !graphQLConfig.nonBlockingEnabled.get();
+        if (graphQLConfig.nonBlockingEnabled().isPresent()) {
+            return !graphQLConfig.nonBlockingEnabled().get();
         }
         return false;
-    }
-
-    private boolean getBooleanConfigValue(String smallryeKey, boolean defaultValue) {
-        return ConfigProvider.getConfig().getOptionalValue(smallryeKey, boolean.class).orElse(defaultValue);
     }
 
     private String[] getSchemaJavaClasses(Schema schema) {
@@ -647,13 +643,13 @@ public class SmallRyeGraphQLProcessor {
             BuildProducer<SystemPropertyBuildItem> systemProperties) {
 
         // User did not set this explicitly
-        if (!graphQLConfig.printDataFetcherException.isPresent()) {
+        if (!graphQLConfig.printDataFetcherException().isPresent()) {
             if (launchMode.getLaunchMode().isDevOrTest()) {
                 systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.PRINT_DATAFETCHER_EXCEPTION, TRUE));
             }
         } else {
             systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.PRINT_DATAFETCHER_EXCEPTION,
-                    String.valueOf(graphQLConfig.printDataFetcherException.get())));
+                    String.valueOf(graphQLConfig.printDataFetcherException().get())));
         }
     }
     // Services Integrations
@@ -664,16 +660,12 @@ public class SmallRyeGraphQLProcessor {
             SmallRyeGraphQLConfig graphQLConfig,
             BuildProducer<SystemPropertyBuildItem> systemProperties, BuildProducer<ServiceProviderBuildItem> serviceProvider) {
 
-        if (graphQLConfig.metricsEnabled.orElse(false)
+        if (graphQLConfig.metricsEnabled().orElse(false)
                 || Config.get().getConfigValue(ConfigKey.ENABLE_METRICS, boolean.class, false)) {
             metricsCapability.ifPresentOrElse(capability -> {
                 if (capability.metricsSupported(MetricsFactory.MICROMETER)) {
                     serviceProvider.produce(new ServiceProviderBuildItem("io.smallrye.graphql.spi.MetricsService",
                             "io.smallrye.graphql.cdi.metrics.MicrometerMetricsService"));
-                }
-                if (capability.metricsSupported(MetricsFactory.MP_METRICS)) {
-                    serviceProvider.produce(new ServiceProviderBuildItem("io.smallrye.graphql.spi.MetricsService",
-                            "io.smallrye.graphql.cdi.metrics.MPMetricsService"));
                 }
             }, () -> LOG
                     .warn("GraphQL metrics are enabled but no supported metrics implementation is available on the classpath"));
@@ -689,7 +681,7 @@ public class SmallRyeGraphQLProcessor {
             BuildProducer<SystemPropertyBuildItem> systemProperties,
             BuildProducer<UnremovableBeanBuildItem> unremovableBeans) {
 
-        boolean activate = shouldActivateService(graphQLConfig.tracingEnabled,
+        boolean activate = shouldActivateService(graphQLConfig.tracingEnabled(),
                 capabilities.isPresent(Capability.OPENTELEMETRY_TRACER),
                 "quarkus-opentelemetry",
                 Capability.OPENTELEMETRY_TRACER,
@@ -704,7 +696,7 @@ public class SmallRyeGraphQLProcessor {
 
     @BuildStep
     void activateEventing(SmallRyeGraphQLConfig graphQLConfig, BuildProducer<SystemPropertyBuildItem> systemProperties) {
-        if (graphQLConfig.eventsEnabled) {
+        if (graphQLConfig.eventsEnabled()) {
             systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.ENABLE_EVENTS, TRUE));
         } else {
             systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.ENABLE_EVENTS, FALSE));
@@ -714,8 +706,8 @@ public class SmallRyeGraphQLProcessor {
     @BuildStep
     void activateFederationBatchResolving(SmallRyeGraphQLConfig graphQLConfig,
             BuildProducer<SystemPropertyBuildItem> systemProperties) {
-        if (graphQLConfig.federationBatchResolvingEnabled.isPresent()) {
-            String value = graphQLConfig.federationBatchResolvingEnabled.get().toString();
+        if (graphQLConfig.federationBatchResolvingEnabled().isPresent()) {
+            String value = graphQLConfig.federationBatchResolvingEnabled().get().toString();
             systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.ENABLE_FEDERATION_BATCH_RESOLVING, value));
             System.setProperty(ConfigKey.ENABLE_FEDERATION_BATCH_RESOLVING, value);
         }
@@ -737,8 +729,8 @@ public class SmallRyeGraphQLProcessor {
     void activateFederation(SmallRyeGraphQLConfig config,
             BuildProducer<SystemPropertyBuildItem> systemProperties,
             SmallRyeGraphQLFinalIndexBuildItem index) {
-        if (config.federationEnabled.isPresent()) {
-            String value = config.federationEnabled.get().toString();
+        if (config.federationEnabled().isPresent()) {
+            String value = config.federationEnabled().get().toString();
             systemProperties.produce(new SystemPropertyBuildItem(ConfigKey.ENABLE_FEDERATION, value));
             System.setProperty(ConfigKey.ENABLE_FEDERATION, value);
         } else {
@@ -791,14 +783,14 @@ public class SmallRyeGraphQLProcessor {
 
         if (shouldInclude(launchMode, graphQLConfig)) {
 
-            if ("/".equals(graphQLConfig.ui.rootPath)) {
+            if ("/".equals(graphQLConfig.ui().rootPath())) {
                 throw new ConfigurationException(
                         "quarkus.smallrye-graphql.root-path-ui was set to \"/\", this is not allowed as it blocks the application from serving anything else.",
                         Collections.singleton("quarkus.smallrye-graphql.root-path-ui"));
             }
 
-            String graphQLPath = httpRootPath.resolvePath(graphQLConfig.rootPath);
-            String graphQLUiPath = nonApplicationRootPathBuildItem.resolvePath(graphQLConfig.ui.rootPath);
+            String graphQLPath = httpRootPath.resolvePath(graphQLConfig.rootPath());
+            String graphQLUiPath = nonApplicationRootPathBuildItem.resolvePath(graphQLConfig.ui().rootPath());
             String devUiPath = nonApplicationRootPathBuildItem.resolvePath("dev");
 
             webJarBuildProducer.produce(
@@ -834,7 +826,6 @@ public class SmallRyeGraphQLProcessor {
     void registerGraphQLUiHandler(
             BuildProducer<RouteBuildItem> routeProducer,
             SmallRyeGraphQLRecorder recorder,
-            SmallRyeGraphQLRuntimeConfig runtimeConfig,
             LaunchModeBuildItem launchMode,
             NonApplicationRootPathBuildItem nonApplicationRootPathBuildItem,
             SmallRyeGraphQLConfig graphQLConfig,
@@ -847,25 +838,46 @@ public class SmallRyeGraphQLProcessor {
         }
 
         if (shouldInclude(launchMode, graphQLConfig)) {
-            String graphQLUiPath = nonApplicationRootPathBuildItem.resolvePath(graphQLConfig.ui.rootPath);
+            String graphQLUiPath = nonApplicationRootPathBuildItem.resolvePath(graphQLConfig.ui().rootPath());
             smallRyeGraphQLBuildProducer
                     .produce(new SmallRyeGraphQLBuildItem(result.getFinalDestination(), graphQLUiPath));
 
             Handler<RoutingContext> handler = recorder.uiHandler(result.getFinalDestination(),
-                    graphQLUiPath, result.getWebRootConfigurations(), runtimeConfig, shutdownContext);
+                    graphQLUiPath, result.getWebRootConfigurations(), shutdownContext);
             routeProducer.produce(nonApplicationRootPathBuildItem.routeBuilder()
-                    .route(graphQLConfig.ui.rootPath)
+                    .route(graphQLConfig.ui().rootPath())
                     .displayOnNotFoundPage("GraphQL UI")
                     .routeConfigKey("quarkus.smallrye-graphql.ui.root-path")
                     .handler(handler)
                     .build());
 
             routeProducer.produce(nonApplicationRootPathBuildItem.routeBuilder()
-                    .route(graphQLConfig.ui.rootPath + "*")
+                    .route(graphQLConfig.ui().rootPath() + "*")
                     .handler(handler)
                     .build());
 
         }
+    }
+
+    @BuildStep
+    void indexPanacheClasses(BuildProducer<AdditionalIndexedClassesBuildItem> additionalIndexedClasses) {
+        // so that they can be used in SmallRye GraphQL queries
+        if (QuarkusClassLoader.isClassPresentAtRuntime("io.quarkus.panache.common.Sort$Direction")) {
+            additionalIndexedClasses.produce(new AdditionalIndexedClassesBuildItem("io.quarkus.panache.common.Sort$Direction"));
+        }
+        if (QuarkusClassLoader.isClassPresentAtRuntime("io.quarkus.panache.common.Sort$NullPrecedence")) {
+            additionalIndexedClasses
+                    .produce(new AdditionalIndexedClassesBuildItem("io.quarkus.panache.common.Sort$NullPrecedence"));
+        }
+    }
+
+    // This build step can be removed after Quarkus updated to any version newer than 2.14.1
+    // See also https://github.com/smallrye/smallrye-graphql/pull/2299
+    @BuildStep
+    void registerKnownSpecializationAnnotation(
+            BuildProducer<KnownCompatibleBeanArchiveBuildItem> compatArchiveProducer) {
+        compatArchiveProducer.produce(KnownCompatibleBeanArchiveBuildItem.builder("io.smallrye", "smallrye-graphql-cdi")
+                .addReason(KnownCompatibleBeanArchiveBuildItem.Reason.SPECIALIZES_ANNOTATION).build());
     }
 
     // In dev mode, when you click on the logo, you should go to Dev UI
@@ -877,7 +889,7 @@ public class SmallRyeGraphQLProcessor {
     }
 
     private static boolean shouldInclude(LaunchModeBuildItem launchMode, SmallRyeGraphQLConfig graphQLConfig) {
-        return launchMode.getLaunchMode().isDevOrTest() || graphQLConfig.ui.alwaysInclude;
+        return launchMode.getLaunchMode().isDevOrTest() || graphQLConfig.ui().alwaysInclude();
     }
 
     private String updateUrl(String original, String path, String lineStartsWith, String format) {

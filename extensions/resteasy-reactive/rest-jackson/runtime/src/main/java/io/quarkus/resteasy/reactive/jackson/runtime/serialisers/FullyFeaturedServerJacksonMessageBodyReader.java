@@ -46,6 +46,12 @@ public class FullyFeaturedServerJacksonMessageBodyReader extends AbstractServerJ
     private final ConcurrentMap<Class<?>, ObjectMapper> contextResolverMap = new ConcurrentHashMap<>();
     private final ConcurrentMap<ObjectMapper, ObjectReader> objectReaderMap = new ConcurrentHashMap<>();
 
+    // used by Arc
+    public FullyFeaturedServerJacksonMessageBodyReader() {
+        originalMapper = null;
+        providers = null;
+    }
+
     @Inject
     public FullyFeaturedServerJacksonMessageBodyReader(Instance<ObjectMapper> mapper, Providers providers) {
         super(mapper);
@@ -173,16 +179,10 @@ public class FullyFeaturedServerJacksonMessageBodyReader extends AbstractServerJ
                     effectiveReader = readerFromAnnotation;
                 }
 
-                Class<?> jsonViewValue = ResteasyReactiveServerJacksonRecorder.jsonViewForMethod(resourceInfo.getMethodId());
+                Class<?> jsonViewValue = ResteasyReactiveServerJacksonRecorder
+                        .jsonViewForMethod("request-body;" + resourceInfo.getMethodId());
                 if (jsonViewValue != null) {
                     return effectiveReader.withView(jsonViewValue);
-                } else {
-                    jsonViewValue = ResteasyReactiveServerJacksonRecorder
-                            .jsonViewForClass(resourceInfo.getResourceClass());
-                    if (jsonViewValue != null) {
-                        return effectiveReader.withView(jsonViewValue);
-                    }
-
                 }
             }
         }

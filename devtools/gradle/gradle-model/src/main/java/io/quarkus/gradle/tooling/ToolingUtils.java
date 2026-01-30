@@ -1,11 +1,10 @@
 package io.quarkus.gradle.tooling;
 
+import java.io.File;
 import java.io.IOException;
-import java.io.ObjectInputStream;
-import java.io.ObjectOutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.gradle.api.Project;
 import org.gradle.api.Task;
@@ -18,6 +17,7 @@ import org.gradle.composite.internal.DefaultIncludedBuild;
 import org.gradle.internal.composite.IncludedBuildInternal;
 import org.gradle.internal.composite.IncludedRootBuild;
 
+import io.quarkus.bootstrap.app.ApplicationModelSerializer;
 import io.quarkus.bootstrap.model.ApplicationModel;
 import io.quarkus.bootstrap.model.gradle.ModelParameter;
 import io.quarkus.bootstrap.model.gradle.impl.ModelParameterImpl;
@@ -44,7 +44,7 @@ public class ToolingUtils {
                 || Category.REGULAR_PLATFORM.equals(category.getName()));
     }
 
-    public static IncludedBuild includedBuild(final Project project, final String buildName) {
+    public static IncludedBuild includedBuild(final Project project, final String buildPath) {
         Gradle currentGradle = project.getRootProject().getGradle();
         while (null != currentGradle) {
             for (IncludedBuild ib : currentGradle.getIncludedBuilds()) {
@@ -52,7 +52,7 @@ public class ToolingUtils {
                     continue;
                 }
 
-                if (ib.getName().equals(buildName)) {
+                if (((IncludedBuildInternal) ib).getTarget().getBuildIdentifier().getBuildPath().equals(buildPath)) {
                     return ib;
                 }
             }
@@ -155,24 +155,16 @@ public class ToolingUtils {
     public static Path serializeAppModel(ApplicationModel appModel, Task context, boolean test) throws IOException {
         final Path serializedModel = context.getTemporaryDir().toPath()
                 .resolve("quarkus-app" + (test ? "-test" : "") + "-model.dat");
-        try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(serializedModel))) {
-            out.writeObject(appModel);
-        }
+        ApplicationModelSerializer.serialize(appModel, serializedModel);
         return serializedModel;
     }
 
     public static ApplicationModel deserializeAppModel(Path path) throws IOException {
-        try (ObjectInputStream out = new ObjectInputStream(Files.newInputStream(path))) {
-            return (ApplicationModel) out.readObject();
-        } catch (ClassNotFoundException e) {
-            throw new RuntimeException(e);
-        }
+        return ApplicationModelSerializer.deserialize(path);
     }
 
     public static Path serializeAppModel(ApplicationModel appModel, Path serializedModelPath) throws IOException {
-        try (ObjectOutputStream out = new ObjectOutputStream(Files.newOutputStream(serializedModelPath))) {
-            out.writeObject(appModel);
-        }
+        ApplicationModelSerializer.serialize(appModel, serializedModelPath);
         return serializedModelPath;
     }
 
@@ -183,8 +175,39 @@ public class ToolingUtils {
     }
 
     public static ApplicationModel create(Project project, ModelParameter params) {
-        return (ApplicationModel) new GradleApplicationModelBuilder().buildAll(ApplicationModel.class.getName(), params,
+        return (ApplicationModel) new GradleApplicationModelBuilder().buildAll(ApplicationModel.class.getName(),
+                params,
                 project);
     }
 
+    /**
+     * This method is meant to figure out the output directory containing class files for a compile task
+     * which is not available in the plugin classpath. An example would be KotlinCompile.
+     *
+     * @param compileTask a compile task
+     */
+    public static File getClassesOutputDir(Task compileTask) {
+        if (compileTask.getOutputs().getHasOutput()) {
+            final AtomicReference<File> result = new AtomicReference<>();
+            compileTask.getOutputs().getFiles().getAsFileTree().visit(visitor -> {
+                // We are looking for the first class file, since a compile task would typically
+                // have a single output location for classes.
+                // There in fact could be a few output locations, the rest though would typically be some internal caching bits
+                if (visitor.getName().endsWith(".class")) {
+                    visitor.stopVisiting();
+                    var file = visitor.getFile();
+                    int relativeSegments = visitor.getRelativePath().getSegments().length;
+                    while (file != null && relativeSegments > 0) {
+                        relativeSegments--;
+                        file = file.getParentFile();
+                    }
+                    if (file != null) {
+                        result.set(file);
+                    }
+                }
+            });
+            return result.get();
+        }
+        return null;
+    }
 }

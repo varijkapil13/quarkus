@@ -2,9 +2,7 @@ package io.quarkus.resteasy.reactive.jackson.runtime;
 
 import java.lang.reflect.Type;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -18,9 +16,12 @@ import com.fasterxml.jackson.databind.ser.std.StdSerializer;
 
 import io.quarkus.arc.Arc;
 import io.quarkus.resteasy.reactive.jackson.runtime.security.RolesAllowedConfigExpStorage;
+import io.quarkus.resteasy.reactive.jackson.runtime.serialisers.GeneratedSerializersRegister;
 import io.quarkus.runtime.RuntimeValue;
 import io.quarkus.runtime.ShutdownContext;
 import io.quarkus.runtime.annotations.Recorder;
+import io.quarkus.runtime.annotations.RuntimeInit;
+import io.quarkus.runtime.annotations.StaticInit;
 
 @Recorder
 public class ResteasyReactiveServerJacksonRecorder {
@@ -29,18 +30,15 @@ public class ResteasyReactiveServerJacksonRecorder {
     private static final Map<String, Class<?>> customSerializationMap = new HashMap<>();
     private static final Map<String, Class<?>> customDeserializationMap = new HashMap<>();
 
-    private static final Set<Class<? extends StdSerializer>> generatedSerializers = new HashSet<>();
-    private static final Set<Class<? extends StdDeserializer>> generatedDeserializers = new HashSet<>();
-
-    /* STATIC INIT */
+    @StaticInit
     public RuntimeValue<Map<String, Supplier<String[]>>> createConfigExpToAllowedRoles() {
         return new RuntimeValue<>(new ConcurrentHashMap<>());
     }
 
-    /* STATIC INIT */
+    @StaticInit
     public BiConsumer<String, Supplier<String[]>> recordRolesAllowedConfigExpression(
             RuntimeValue<Map<String, Supplier<String[]>>> configExpToAllowedRoles) {
-        return new BiConsumer<String, Supplier<String[]>>() {
+        return new BiConsumer<>() {
             @Override
             public void accept(String configKey, Supplier<String[]> configValueSupplier) {
                 configExpToAllowedRoles.getValue().put(configKey, configValueSupplier);
@@ -48,10 +46,10 @@ public class ResteasyReactiveServerJacksonRecorder {
         };
     }
 
-    /* STATIC INIT */
+    @StaticInit
     public Supplier<RolesAllowedConfigExpStorage> createRolesAllowedConfigExpStorage(
             RuntimeValue<Map<String, Supplier<String[]>>> configExpToAllowedRoles) {
-        return new Supplier<RolesAllowedConfigExpStorage>() {
+        return new Supplier<>() {
             @Override
             public RolesAllowedConfigExpStorage get() {
                 Map<String, Supplier<String[]>> map = configExpToAllowedRoles.getValue();
@@ -66,7 +64,7 @@ public class ResteasyReactiveServerJacksonRecorder {
         };
     }
 
-    /* RUNTIME INIT */
+    @RuntimeInit
     public void initAndValidateRolesAllowedConfigExp() {
         Arc.container().instance(RolesAllowedConfigExpStorage.class).get().resolveRolesAllowedConfigExp();
     }
@@ -84,11 +82,11 @@ public class ResteasyReactiveServerJacksonRecorder {
     }
 
     public void recordGeneratedSerializer(String className) {
-        generatedSerializers.add((Class<? extends StdSerializer>) loadClass(className));
+        GeneratedSerializersRegister.addSerializer((Class<? extends StdSerializer>) loadClass(className));
     }
 
     public void recordGeneratedDeserializer(String className) {
-        generatedDeserializers.add((Class<? extends StdDeserializer>) loadClass(className));
+        GeneratedSerializersRegister.addDeserializer((Class<? extends StdDeserializer>) loadClass(className));
     }
 
     public void configureShutdown(ShutdownContext shutdownContext) {
@@ -129,14 +127,6 @@ public class ResteasyReactiveServerJacksonRecorder {
     @SuppressWarnings("unchecked")
     public static Class<? extends BiFunction<ObjectMapper, Type, ObjectReader>> customDeserializationForClass(Class<?> clazz) {
         return (Class<? extends BiFunction<ObjectMapper, Type, ObjectReader>>) customDeserializationMap.get(clazz.getName());
-    }
-
-    public static Set<Class<? extends StdSerializer>> getGeneratedSerializers() {
-        return generatedSerializers;
-    }
-
-    public static Set<Class<? extends StdDeserializer>> getGeneratedDeserializers() {
-        return generatedDeserializers;
     }
 
     private Class<?> loadClass(String className) {

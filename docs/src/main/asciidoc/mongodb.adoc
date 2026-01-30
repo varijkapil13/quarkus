@@ -217,7 +217,7 @@ public class FruitResource {
 The implementation is pretty straightforward, and you just need to define your endpoints using the Jakarta REST annotations and use the `FruitService` to list/add new fruits.
 
 == Configuring the MongoDB database
-The main property to configure is the URL to access to MongoDB. Almost all configuration can be included in the connection URI, so we advise you to do so. You can find more information in the MongoDB documentation: https://docs.mongodb.com/manual/reference/connection-string/
+The main property to configure is the URL to access the MongoDB instance. Almost all configuration can be included in the connection URI, so we advise you to do so. You can find more information in the MongoDB documentation: https://docs.mongodb.com/manual/reference/connection-string/
 
 A sample configuration should look like this:
 
@@ -235,10 +235,24 @@ In this example, we are using a single instance running on localhost:
 quarkus.mongodb.connection-string = mongodb://localhost:27017
 ----
 
-If you need more configuration properties, there is a full list at the end of this guide.
+=== Resolving mongo+srv:// URLs
 
-WARNING: By default, Quarkus will restrict the use of JNDI within an application, as a precaution to try and mitigate any future vulnerabilities similar to Log4Shell.
-Because the `mongo+srv` protocol often used to connect to MongoDB requires JNDI, this protection is automatically disabled when using the MongoDB client extension.
+When using `mongo+srv://` URLs, the MongoDB driver resolves DNS SRV records to retrieve the list of hosts to connect to.
+By default, it relies on a DNS client implemented using JNDI.
+
+For security reasons, Quarkus restricts JNDI usage within applications to help mitigate potential vulnerabilities like Log4Shell.
+To support `mongo+srv://`, Quarkus provides an alternative DNS client.
+
+However, in some environments, this alternative DNS client may be unable to resolve `SRV` records.
+If you encounter such issues, you can revert to the MongoDB driver’s default DNS client by setting the following properties:
+
+[source, properties]
+----
+quarkus.naming.enable-jndi=true
+quarkus.class-loading.removed-resources."io.quarkus\:quarkus-mongodb-client"=META-INF/services/com.mongodb.spi.dns.DnsClientProvider
+----
+
+This restores the default JNDI-based resolution mechanism used by the MongoDB driver.
 
 [[dev-services]]
 === Use the MongoDB Dev Services
@@ -289,13 +303,78 @@ MongoClient mongoClient1;
 ReactiveMongoClient mongoClient2;
 ----
 
+=== Activate or deactivate Mongo Clients
+
+When a Mongo Client is configured at build time, and its URL is set at runtime, it is active by default. Quarkus
+starts the corresponding Mongo Client when the application starts.
+
+To deactivate a Mongo Client at runtime, either:
+
+* Do not set `quarkus.mongodb[.optional name].hosts` or `quarkus.mongodb[.optional name].connection-#string#`.
+* Set `quarkus.mongodb[.optional name].active` to `false`.
+
+If a Mongo Client is not active:
+
+* The Mongo Client does not attempt to connect to Mongo during application startup.
+* The Mongo Client does not contribute a <<mongo-health-check,health check>>.
+* Static CDI injection points involving the Mongo Client, such as `@Inject ReactiveMongoClient mongoClient` or `@Inject MongoClient mongoClient`, cause application startup to fail.
+* Dynamic retrieval of the Mongo Client, such as through `CDI.getBeanContainer()`, `Arc.instance()`, or an injected `Instance<ReactiveMongoClient>`, causes an exception to be thrown.
+* Other Quarkus extensions that consume the Mongo Client may cause application startup to fail.
+
+This feature is especially useful when the application must dynamically select a Mongo Client from a predefined set at
+runtime.
+
+.An example of configuring multiple Mongo Clients for runtime selection:
+
+[source,properties]
+----
+quarkus.mongodb.one.active=false
+quarkus.mongodb.one.connection-string=mongodb://127.0.0.1:27018
+quarkus.mongodb.two.active=false
+quarkus.mongodb.two.connection-string=mongodb://127.0.0.1:27019
+----
+
+[source,java]
+----
+import io.quarkus.arc.InjectableInstance;
+
+import com.mongodb.client.MongoClient;
+import io.quarkus.mongodb.reactive.ReactiveMongoClient;
+
+@ApplicationScoped
+public class MyConsumer {
+    @Inject
+    @MongoClientName("one")
+    InjectableInstance<ReactiveMongoClient> one;
+    @Inject
+    @MongoClientName("two")
+    InjectableInstance<MongoClient> two;
+    public void doSomething() {
+        ReactiveMongoClient mongoClient = one.getActive();
+        // ...
+    }
+}
+----
+
+Setting `quarkus.mongodb.one.active=true` xref:config-reference.adoc#configuration-sources[at runtime] makes only the
+Mongo Client `one` available.
+Setting `quarkus.mongodb.two.active=true` at runtime makes only the Mongo Client `two` available.
+
+[IMPORTANT]
+====
+A Mongo Client (either default or named) must always be discoverable at build-time to be considered for runtime
+injection. This can be done by injecting the Mongo Client name with `@MongoClientName`. If the Mongo Client name may be
+active or inactive, it needs to use the wrapper `InjectableInstance<>`, or else Quarkus will throw an exception at
+startup time if the Mongo Client is inactive. Alternatively, Mongo Clients may also be discovered via configuration.
+====
+
 == Running a MongoDB Database
 As by default, `MongoClient` is configured to access a local MongoDB database on port 27017 (the default MongoDB port), if you have a local running database on this port, there is nothing more to do before being able to test it!
 
 If you want to use Docker to run a MongoDB database, you can use the following command to launch one:
-[source,bash]
+[source,bash,subs=attributes+]
 ----
-docker run -ti --rm -p 27017:27017 mongo:4.4
+docker run -ti --rm -p 27017:27017 {mongo-image}
 ----
 
 [NOTE]
@@ -591,6 +670,7 @@ The xref:mongodb-panache.adoc[MongoDB with Panache] extension facilitates the us
 The xref:liquibase-mongodb.adoc[Liquibase MongoDB] extension facilitates the initialization of a MongoDB database including indices and initial data.
 It implements the same schema migration facilities that Liquibase offers for SQL databases.
 
+[[mongo-health-check]]
 == Connection Health Check
 
 If you are using the `quarkus-smallrye-health` extension, `quarkus-mongodb-client` will automatically add a readiness health check
@@ -602,12 +682,12 @@ This behavior can be disabled by setting the `quarkus.mongodb.health.enabled` pr
 
 == Metrics
 
-If you are using the `quarkus-micrometer` or `quarkus-smallrye-metrics` extension, `quarkus-mongodb-client` can provide metrics about the connection pools.
-This behavior must first be enabled by setting the `quarkus.mongodb.metrics.enabled` property to `true` in your `application.properties`.
+If you are using the `quarkus-micrometer`, `quarkus-mongodb-client` can provide metrics about the connection pools.
+This behavior must first be enabled by setting the `quarkus.mongodb.metrics.enabled` property to `true` in your
+`application.properties`.
 
-So when you access the `/q/metrics` endpoint of your application you will have information about the connection pool status.
-When using xref:smallrye-metrics.adoc[SmallRye Metrics], connection pool metrics will be available under the `vendor` scope.
-
+So when you access the `/q/metrics` endpoint of your application you will have information about the connection pool
+status.
 
 == Tracing
 
@@ -676,19 +756,38 @@ If you want to use the legacy API, you need to add the following dependency to y
 implementation("org.mongodb:mongodb-driver-legacy")
 ----
 
-== Building a native executable
+== TLS configuration
 
-You can use the MongoDB client in a native executable.
-
-If you want to use SSL/TLS encryption, you need to add these properties in your `application.properties`:
+If you want to use SSL/TLS encryption, you need to add this property in your `application.properties`:
 
 [source,properties]
 ----
 quarkus.mongodb.tls=true
-quarkus.mongodb.tls-insecure=true # only if TLS certificate cannot be validated
 ----
 
-You can then build a native executable with the usual command:
+You can also configure the client to use a tls configuration from the TLS registry, this will enable tls:
+
+[source,properties]
+----
+quarkus.tls.mongo.trust-store.pem.certs=certa.pem,certb.pem
+quarkus.mongodb.tls-configuration-name=mongo
+----
+
+You can configure the client to trust servers with certificates with invalid hostnames:
+
+[source,properties]
+----
+quarkus.tls.mongo.hostname-verification-algorithm=NONE
+quarkus.mongodb.tls-configuration-name=mongo
+----
+
+
+== Building a native executable
+
+You can use the MongoDB client in a native executable.
+
+
+You can build a native executable with the usual command:
 
 include::{includes}/devtools/build-native.adoc[]
 
@@ -757,6 +856,7 @@ public class MyCustomizer implements MongoClientCustomizer {
 ----
 
 IMPORTANT: Client-side field level encryption, and feature relying on https://github.com/mongodb/libmongocrypt[Mongo Crypt] in general, are not supported in native mode.
+
 
 == Configuration Reference
 

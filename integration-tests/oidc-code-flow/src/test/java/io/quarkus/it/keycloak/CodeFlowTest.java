@@ -13,9 +13,16 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -30,16 +37,22 @@ import org.htmlunit.WebResponse;
 import org.htmlunit.html.HtmlForm;
 import org.htmlunit.html.HtmlPage;
 import org.htmlunit.util.Cookie;
+import org.htmlunit.util.NameValuePair;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 import io.quarkus.oidc.common.runtime.OidcCommonUtils;
+import io.quarkus.oidc.common.runtime.OidcConstants;
 import io.quarkus.oidc.runtime.OidcUtils;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.keycloak.client.KeycloakTestClient;
 import io.restassured.RestAssured;
+import io.restassured.response.Response;
+import io.smallrye.jwt.build.Jwt;
+import io.smallrye.jwt.util.KeyUtils;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 
 /**
@@ -87,23 +100,106 @@ public class CodeFlowTest {
             assertEquals("Welcome to Test App", page.getTitleText(),
                     "A second request should not redirect and just re-authenticate the user");
 
-            page = webClient.getPage("http://localhost:8081/web-app/configMetadataIssuer");
-
-            assertEquals(
-                    client.getAuthServerUrl(),
-                    page.asNormalizedText());
-
-            page = webClient.getPage("http://localhost:8081/web-app/configMetadataScopes");
-
-            assertTrue(page.asNormalizedText().contains("openid"));
-            assertTrue(page.asNormalizedText().contains("profile"));
+            verifyConfigurationMetadata(webClient);
 
             Cookie sessionCookie = getSessionCookie(webClient, null);
             assertNotNull(sessionCookie);
             assertEquals("lax", sessionCookie.getSameSite());
 
+            // try again with the valid session cookie but with RestAssured
+            RestAssured.given().redirects().follow(false)
+                    .header("Cookie", sessionCookie.getName() + "=" + sessionCookie.getValue()).when()
+                    .get("/web-app/configMetadataScopes")
+                    .then().statusCode(200);
+
+            SecretKey secretKey = KeyUtils.createSecretKeyFromSecret(
+                    "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow");
+
+            // Generate an already expired token with some random key id
+            String expiredTokenWithRandomKid = Jwt.claims()
+                    .issuedAt(Instant.now().minusSeconds(100))
+                    .expiresAt(Instant.now().minusSeconds(50))
+                    .jws().keyId(UUID.randomUUID().toString()).sign(secretKey);
+            String sessionCookie2 = expiredTokenWithRandomKid + "|" + expiredTokenWithRandomKid + "|||"
+                    + expiredTokenWithRandomKid;
+            // Redirect to re-authenticate is expected
+            RestAssured.given().redirects().follow(false).header("Cookie", "q_session_Default_test=" + sessionCookie2)
+                    .when()
+                    .get("/web-app/configMetadataScopes")
+                    .then().statusCode(302);
+
+            // Generate a valid token with some random key id
+            String tokenWithRandomKid = Jwt.claims()
+                    .issuedAt(Instant.now())
+                    .jws().keyId(UUID.randomUUID().toString()).sign(secretKey);
+            String sessionCookie3 = tokenWithRandomKid + "|" + tokenWithRandomKid + "|||" + tokenWithRandomKid;
+            // 401 is expected
+            RestAssured.given().redirects().follow(false).header("Cookie", "q_session_Default_test=" + sessionCookie3)
+                    .when()
+                    .get("http://localhost:8081/web-app/configMetadataScopes")
+                    .then().statusCode(401);
+
             webClient.getCookieManager().clearCookies();
+
+            checkHealth();
+
+            // Static default tenant
+            checkResourceMetadata(null, "/realms/quarkus", null);
         }
+    }
+
+    private void verifyConfigurationMetadata(WebClient webClient) throws IOException {
+        // Issuer
+        HtmlPage page = webClient.getPage("http://localhost:8081/web-app/configMetadataIssuer");
+
+        assertEquals(
+                client.getAuthServerUrl(),
+                page.asNormalizedText());
+
+        // Scopes
+        page = webClient.getPage("http://localhost:8081/web-app/configMetadataScopes");
+
+        assertTrue(page.asNormalizedText().contains("openid"));
+        assertTrue(page.asNormalizedText().contains("profile"));
+
+        // Response types
+        page = webClient.getPage("http://localhost:8081/web-app/configMetadataResponseTypes");
+
+        assertTrue(page.asNormalizedText().contains("code"));
+        assertTrue(page.asNormalizedText().contains("token"));
+
+        // Subject types
+        page = webClient.getPage("http://localhost:8081/web-app/configMetadataSubjectTypes");
+
+        assertTrue(page.asNormalizedText().contains("public"));
+        assertTrue(page.asNormalizedText().contains("pairwise"));
+
+        // ID token signing algorithms
+        page = webClient.getPage("http://localhost:8081/web-app/configMetadataIdTokenSigningAlgorithms");
+
+        assertTrue(page.asNormalizedText().contains("RS256"));
+        assertTrue(page.asNormalizedText().contains("ES256"));
+        assertTrue(page.asNormalizedText().contains("PS256"));
+
+        // PKCE code challenge methods
+        page = webClient.getPage("http://localhost:8081/web-app/configMetadataCodeChallengeMethods");
+
+        assertTrue(page.asNormalizedText().contains("S256"));
+        assertTrue(page.asNormalizedText().contains("plain"));
+
+    }
+
+    private static void checkHealth() {
+        Response healthReadyResponse = RestAssured.when().get("http://localhost:8081/q/health/ready");
+        JsonObject jsonHealth = new JsonObject(healthReadyResponse.asString());
+        JsonObject oidcCheck = jsonHealth.getJsonArray("checks").getJsonObject(0);
+        assertEquals("UP", oidcCheck.getString("status"));
+        assertEquals("OIDC Provider Health Check", oidcCheck.getString("name"));
+
+        JsonObject data = oidcCheck.getJsonObject("data");
+        assertEquals("OK", data.getString("tenant-nonce"));
+        assertEquals("OK", data.getString("Quarkus Keycloak"));
+
     }
 
     @Test
@@ -352,9 +448,15 @@ public class CodeFlowTest {
                     "AES");
             String decryptedSessionCookieValue = OidcUtils.decryptString(sessionCookie.getValue(), key);
 
-            String encodedIdToken = decryptedSessionCookieValue.split("\\|")[0];
+            String decryptedSessionCookieValues[] = decryptedSessionCookieValue.split("\\|");
+            assertEquals(5, decryptedSessionCookieValues.length);
+
+            // ID token
+            String encodedIdToken = decryptedSessionCookieValues[0];
 
             JsonObject idToken = OidcCommonUtils.decodeJwtContent(encodedIdToken);
+            assertEquals("ID", idToken.getString("typ"));
+
             String expiresAt = idToken.getInteger("exp").toString();
             page = webClient.getPage(endpointLocationWithoutQueryUri.toURL());
             String response = page.getBody().asNormalizedText();
@@ -363,10 +465,29 @@ public class CodeFlowTest {
             Integer duration = Integer.valueOf(response.substring(response.length() - 1));
             assertTrue(duration > 1 && duration < 5);
 
+            // Access token and its expires_in
+            assertEquals("Bearer", OidcCommonUtils.decodeJwtContent(decryptedSessionCookieValues[1]).getString("typ"));
+            long atExpiresIn = Long.valueOf(decryptedSessionCookieValues[2]);
+            assertTrue(atExpiresIn >= 2 && atExpiresIn <= 4);
+            // Access token scope
+            checkAccessTokenScope(decryptedSessionCookieValues[3]);
+            // Refresh token
+            assertEquals("Refresh", OidcCommonUtils.decodeJwtContent(decryptedSessionCookieValues[4]).getString("typ"));
+
             assertNull(getSessionCookie(webClient, "tenant-https"));
 
             webClient.getCookieManager().clearCookies();
         }
+    }
+
+    private void checkAccessTokenScope(String scopeString) {
+        assertNotNull(scopeString);
+        List<String> scopes = Arrays.asList(scopeString.split(" "));
+        assertEquals(4, scopes.size());
+        assertTrue(scopes.contains("openid"));
+        assertTrue(scopes.contains("phone"));
+        assertTrue(scopes.contains("profile"));
+        assertTrue(scopes.contains("email"));
     }
 
     @Test
@@ -378,6 +499,8 @@ public class CodeFlowTest {
         } catch (Exception ex) {
             assertEquals("Unexpected 401", ex.getMessage());
         }
+        // Static `tenant-nonce` tenant with custom resource path
+        checkResourceMetadata("metadata", ":8080/q/oidc", Set.of("read"));
     }
 
     private void doTestCodeFlowNonce(boolean wrongRedirect) throws Exception {
@@ -433,6 +556,28 @@ public class CodeFlowTest {
             Cookie sessionCookie = getSessionCookie(webClient, "tenant-nonce");
             assertNotNull(sessionCookie);
             assertEquals("q_session_tenant-nonce", sessionCookie.getName());
+
+            // try again with the valid session cookie but with RestAssured
+            RestAssured.given().redirects().follow(false)
+                    .header("Cookie", sessionCookie.getName() + "=" + sessionCookie.getValue()).when()
+                    .get("/tenant-nonce")
+                    .then().statusCode(200);
+
+            SecretKey secretKey = KeyUtils.createSecretKeyFromSecret(
+                    "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow");
+
+            // Generate an already expired token with some random key id
+            String expiredTokenWithRandomKid = Jwt.claims()
+                    .issuedAt(Instant.now().minusSeconds(100))
+                    .expiresAt(Instant.now().minusSeconds(50))
+                    .jws().keyId(UUID.randomUUID().toString()).sign(secretKey);
+            String sessionCookie2 = expiredTokenWithRandomKid + "|" + expiredTokenWithRandomKid + "|||"
+                    + expiredTokenWithRandomKid;
+            // 401 is expected because the redirect to re-authenticate is not allowed by default when the key id can not be resolved
+            RestAssured.given().redirects().follow(false).header("Cookie", "q_session_tenant-nonce=" + sessionCookie2)
+                    .when()
+                    .get("/tenant-nonce")
+                    .then().statusCode(401);
 
             String endpointLocationWithoutQuery = webResponse.getResponseHeaderValue("location");
             URI endpointLocationWithoutQueryUri = URI.create(endpointLocationWithoutQuery);
@@ -687,8 +832,13 @@ public class CodeFlowTest {
             page = loginForm.getButtonByName("login").click();
             assertEquals("Tenant Refresh, refreshed: false", page.asNormalizedText());
 
+            // The session cookie is returned after the authorization code flow completed
+            // At this point cache-control must be set to `no-store`
+            assertEquals("no-store", page.getWebResponse().getResponseHeaderValue("cache-control"));
+            assertNotNull(getSessionSetCookieHeader(page.getWebResponse(), "tenant-refresh"));
             Cookie sessionCookie = getSessionCookie(webClient, "tenant-refresh");
             assertNotNull(sessionCookie);
+
             String idToken = getIdToken(sessionCookie);
 
             //wait now so that we reach the ID token timeout
@@ -710,11 +860,22 @@ public class CodeFlowTest {
                         }
                     });
 
+            // The session cookie has been refreshed
+            // At this point cache-control must be set to `no-store`
+            assertEquals("no-store", page.getWebResponse().getResponseHeaderValue("cache-control"));
+            assertNotNull(getSessionSetCookieHeader(page.getWebResponse(), "tenant-refresh"));
+
             // local session refreshed and still valid
             page = webClient.getPage("http://localhost:8081/tenant-refresh");
             assertEquals("Tenant Refresh, refreshed: false", page.asNormalizedText());
+
+            // Set-Cookie header is not returned this time
+            assertNull(getSessionSetCookieHeader(page.getWebResponse(), "tenant-refresh"));
+            // But WebClient cache has the session cookie
             assertNotNull(getSessionCookie(webClient, "tenant-refresh"));
 
+            // cache-control is only expected when the session cookie is returned
+            assertNull(page.getWebResponse().getResponseHeaderValue("cache-control"));
             //wait now so that we reach the refresh timeout
             await().atMost(20, TimeUnit.SECONDS)
                     .pollInterval(Duration.ofSeconds(1))
@@ -757,6 +918,10 @@ public class CodeFlowTest {
             assertNull(getSessionCookie(webClient, "tenant-logout"));
             assertEquals("Sign in to logout-realm", page.getTitleText());
             webClient.getCookieManager().clearCookies();
+
+            // Static `tenant-refresh` tenant
+            checkResourceMetadata("tenant-refresh", "/realms/logout-realm", Set.of("read", "write"));
+
         }
     }
 
@@ -820,11 +985,13 @@ public class CodeFlowTest {
             sessionCookie = getSessionCookie(webClient, null);
             assertEquals("1|2|3", sessionCookie.getValue());
 
+            webClient.getOptions().setRedirectEnabled(false);
+
             try {
                 webClient.getPage("http://localhost:8081/web-app");
-                fail("401 status error is expected");
+                fail("302 status error is expected");
             } catch (FailingHttpStatusCodeException ex) {
-                assertEquals(401, ex.getStatusCode());
+                assertEquals(302, ex.getStatusCode());
                 assertNull(getSessionCookie(webClient, null));
             }
             webClient.getCookieManager().clearCookies();
@@ -838,9 +1005,9 @@ public class CodeFlowTest {
 
             try {
                 webClient.getPage("http://localhost:8081/web-app");
-                fail("401 status error is expected");
+                fail("302 status error is expected");
             } catch (FailingHttpStatusCodeException ex) {
-                assertEquals(401, ex.getStatusCode());
+                assertEquals(302, ex.getStatusCode());
                 assertNull(getSessionCookie(webClient, null));
             }
             webClient.getCookieManager().clearCookies();
@@ -1078,7 +1245,7 @@ public class CodeFlowTest {
 
             page = webClient.getPage("http://localhost:8081/web-app/access");
 
-            assertEquals("AT injected", page.getBody().asNormalizedText());
+            assertEquals("AT injected, active: true", page.getBody().asNormalizedText());
             webClient.getCookieManager().clearCookies();
         }
     }
@@ -1211,10 +1378,15 @@ public class CodeFlowTest {
             String sessionCookieValue = OidcUtils.decryptString(sessionCookie.getValue(), key);
 
             String[] parts = sessionCookieValue.split("\\|");
-            assertEquals(3, parts.length);
+            assertEquals(5, parts.length);
             assertEquals("ID", OidcCommonUtils.decodeJwtContent(parts[0]).getString("typ"));
+            // No access token
             assertEquals("", parts[1]);
-            assertEquals("Refresh", OidcCommonUtils.decodeJwtContent(parts[2]).getString("typ"));
+            // No access token expires_in
+            assertEquals("", parts[2]);
+            // No access token scope
+            assertEquals("", parts[2]);
+            assertEquals("Refresh", OidcCommonUtils.decodeJwtContent(parts[4]).getString("typ"));
 
             assertNull(getSessionAtCookie(webClient, "tenant-id-refresh-token"));
             assertNull(getSessionRtCookie(webClient, "tenant-id-refresh-token"));
@@ -1241,7 +1413,7 @@ public class CodeFlowTest {
                     page.getBody().asNormalizedText());
 
             page = webClient.getPage("http://localhost:8081/web-app/access/tenant-split-tokens");
-            assertEquals("tenant-split-tokens:AT injected", page.getBody().asNormalizedText());
+            assertEquals("tenant-split-tokens:AT injected, active: true", page.getBody().asNormalizedText());
             page = webClient.getPage("http://localhost:8081/web-app/refresh/tenant-split-tokens");
             assertEquals("tenant-split-tokens:RT injected", page.getBody().asNormalizedText());
 
@@ -1348,7 +1520,21 @@ public class CodeFlowTest {
                 SecretKey key = new SecretKeySpec(OidcUtils
                         .getSha256Digest(decryptSecret.getBytes(StandardCharsets.UTF_8)),
                         "AES");
-                token = OidcUtils.decryptString(token, key);
+                String decryptedString = OidcUtils.decryptString(token, key);
+                String[] decryptedStringParts = decryptedString.split("\\|");
+
+                // If it is an access token then an expiry date should follow the actual token
+                if ("Bearer".equals(type)) {
+                    assertEquals(3, decryptedStringParts.length);
+                    // Test access token has 3 seconds lifetime
+                    long atExpiresIn = Long.valueOf(decryptedStringParts[1]);
+                    assertTrue(atExpiresIn >= 2 && atExpiresIn <= 4);
+                    checkAccessTokenScope(decryptedStringParts[2]);
+                } else {
+                    // For ID and referh tokens it is only a token
+                    assertEquals(1, decryptedStringParts.length);
+                }
+                token = decryptedStringParts[0];
                 tokenParts = token.split("\\.");
             } catch (Exception ex) {
                 fail("Token decryption has failed");
@@ -1363,6 +1549,28 @@ public class CodeFlowTest {
     public void testAccessAndRefreshTokenInjectionWithoutIndexHtmlAndListener() throws IOException, InterruptedException {
         try (final WebClient webClient = createWebClient()) {
             doTestAccessAndRefreshTokenInjectionWithoutIndexHtmlAndListener(webClient);
+            webClient.getCookieManager().clearCookies();
+        }
+    }
+
+    @Test
+    public void testRestoreQueryKeepRedirectParams() throws IOException, InterruptedException {
+        try (final WebClient webClient = createWebClient()) {
+            HtmlPage page = webClient
+                    .getPage(
+                            "http://localhost:8081/web-app/refresh/tenant-restore-query-keep-redirect-params?context=contextValue");
+
+            assertEquals("Sign in to quarkus", page.getTitleText());
+
+            HtmlForm loginForm = page.getForms().get(0);
+
+            loginForm.getInputByName("username").setValueAttribute("alice");
+            loginForm.getInputByName("password").setValueAttribute("alice");
+
+            page = loginForm.getButtonByName("login").click();
+
+            assertEquals("RT injected;context=contextValue",
+                    page.getBody().asNormalizedText());
             webClient.getCookieManager().clearCookies();
         }
     }
@@ -1556,6 +1764,103 @@ public class CodeFlowTest {
         }
     }
 
+    @Test
+    public void testPushedAuthorizationRequestClientSecret() throws IOException {
+        // first verify that PAR is required by this OIDC client
+        try (final WebClient webClient = createWebClient()) {
+            webClient.getOptions().setThrowExceptionOnFailingStatusCode(false);
+            var webResponse = webClient
+                    .getPage("http://localhost:8081/web-app/pushed-authorization-request/disabled-par-tenant-client-secret")
+                    .getWebResponse();
+            assertEquals(401, webResponse.getStatusCode());
+            var requestQuery = webResponse.getWebRequest().getUrl().getQuery();
+            // error code: invalid_request, error description: Pushed Authorization Request is only allowed
+            assertNotNull(requestQuery);
+            assertTrue(requestQuery.contains("error=invalid_request"),
+                    () -> "request query does not contain 'error=invalid_request': " + requestQuery);
+            assertTrue(requestQuery.contains("Pushed"), () -> "request query does not contain 'Pushed': " + requestQuery);
+            assertTrue(requestQuery.contains("Authorization"),
+                    () -> "request query does not contain 'Authorization': " + requestQuery);
+        }
+
+        // now verify that with enabled PAR, authorization succeeds
+        // the only difference to the previous OIDC tenant is enabled PAR
+        try (final WebClient webClient = createWebClient()) {
+            HtmlPage page = webClient
+                    .getPage("http://localhost:8081/web-app/pushed-authorization-request/tenant-client-secret");
+
+            assertEquals("Sign in to quarkus", page.getTitleText());
+
+            HtmlForm loginForm = page.getForms().get(0);
+
+            loginForm.getInputByName("username").setValueAttribute("alice");
+            loginForm.getInputByName("password").setValueAttribute("alice");
+
+            page = loginForm.getButtonByName("login").click();
+            assertEquals("alice", page.getBody().asNormalizedText());
+            webClient.getCookieManager().clearCookies();
+        }
+    }
+
+    @Test
+    public void testPushedAuthorizationRequestWrongUserCredentials() throws IOException {
+        // this should be similar as with disabled PAR, but let's check as this will happen to users
+        try (final WebClient webClient = createWebClient()) {
+            HtmlPage page = webClient
+                    .getPage("http://localhost:8081/web-app/pushed-authorization-request/tenant-client-secret");
+
+            assertEquals("Sign in to quarkus", page.getTitleText());
+
+            HtmlForm loginForm = page.getForms().get(0);
+
+            loginForm.getInputByName("username").setValueAttribute("alice");
+            loginForm.getInputByName("password").setValueAttribute("wrong");
+
+            HtmlPage aPage = loginForm.getButtonByName("login").click();
+            assertTrue(aPage.getBody().asNormalizedText().contains("Invalid username or password."),
+                    () -> "Expected 'Invalid username or password.' but got " + aPage.getBody().asNormalizedText());
+            webClient.getCookieManager().clearCookies();
+        }
+    }
+
+    @Test
+    public void testPushedAuthorizationRequestJwtSecret() throws IOException {
+        // first verify that PAR is required by this OIDC client
+        try (final WebClient webClient = createWebClient()) {
+            webClient.getOptions().setThrowExceptionOnFailingStatusCode(false);
+            var webResponse = webClient
+                    .getPage("http://localhost:8081/web-app/pushed-authorization-request/disabled-par-tenant-jwt")
+                    .getWebResponse();
+
+            assertEquals(401, webResponse.getStatusCode());
+            // error code: invalid_request, error description: Pushed Authorization Request is only allowed
+            var requestQuery = webResponse.getWebRequest().getUrl().getQuery();
+            assertNotNull(requestQuery);
+            assertTrue(requestQuery.contains("error=invalid_request"),
+                    () -> "request query does not contain 'error=invalid_request': " + requestQuery);
+            assertTrue(requestQuery.contains("Pushed"), () -> "request query does not contain 'Pushed': " + requestQuery);
+            assertTrue(requestQuery.contains("Authorization"),
+                    () -> "request query does not contain 'Authorization': " + requestQuery);
+        }
+
+        // now verify that with enabled PAR, authorization succeeds
+        // the only difference to the previous OIDC tenant is enabled PAR
+        try (final WebClient webClient = createWebClient()) {
+            HtmlPage page = webClient.getPage("http://localhost:8081/web-app/pushed-authorization-request/tenant-jwt");
+
+            assertEquals("Sign in to quarkus", page.getTitleText());
+
+            HtmlForm loginForm = page.getForms().get(0);
+
+            loginForm.getInputByName("username").setValueAttribute("alice");
+            loginForm.getInputByName("password").setValueAttribute("alice");
+
+            page = loginForm.getButtonByName("login").click();
+            assertEquals("alice", page.getBody().asNormalizedText());
+            webClient.getCookieManager().clearCookies();
+        }
+    }
+
     private WebClient createWebClient() {
         WebClient webClient = new WebClient();
         webClient.setCssErrorHandler(new SilentCssErrorHandler());
@@ -1601,7 +1906,30 @@ public class CodeFlowTest {
     }
 
     private Cookie getSessionCookie(WebClient webClient, String tenantId) {
-        return webClient.getCookieManager().getCookie("q_session" + (tenantId == null ? "_Default_test" : "_" + tenantId));
+        String cookieName = "q_session" + (tenantId == null ? "_Default_test" : "_" + tenantId);
+        List<Cookie> sessionCookies = new ArrayList<>();
+        for (Cookie c : webClient.getCookieManager().getCookies()) {
+            if (c.getName().equals(cookieName)) {
+                sessionCookies.add(c);
+            }
+        }
+        if (sessionCookies.isEmpty()) {
+            return null;
+        } else {
+            assertEquals(1, sessionCookies.size());
+            return sessionCookies.get(0);
+        }
+    }
+
+    private String getSessionSetCookieHeader(WebResponse response, String tenantId) {
+        String cookieName = "q_session" + (tenantId == null ? "_Default_test" : "_" + tenantId);
+        for (NameValuePair h : response.getResponseHeaders()) {
+            if ("Set-Cookie".equalsIgnoreCase(h.getName())
+                    && h.getValue().startsWith(cookieName)) {
+                return h.getValue();
+            }
+        }
+        return null;
     }
 
     private Cookie getSessionAtCookie(WebClient webClient, String tenantId) {
@@ -1614,5 +1942,26 @@ public class CodeFlowTest {
 
     private String getIdToken(Cookie sessionCookie) {
         return sessionCookie.getValue().split("\\|")[0];
+    }
+
+    private static void checkResourceMetadata(String resource, String authorizationServerSuffix, Set<String> scopes) {
+        Response metadataResponse = RestAssured.when()
+                .get("http://localhost:8081" + OidcConstants.RESOURCE_METADATA_WELL_KNOWN_PATH
+                        + (resource == null ? "" : "/" + resource));
+        JsonObject jsonMetadata = new JsonObject(metadataResponse.asString());
+        assertEquals("https://localhost:8081" + (resource == null ? "" : "/" + resource),
+                jsonMetadata.getString(OidcConstants.RESOURCE_METADATA_RESOURCE));
+        JsonArray jsonAuthorizarionServers = jsonMetadata.getJsonArray(OidcConstants.RESOURCE_METADATA_AUTHORIZATION_SERVERS);
+        assertEquals(1, jsonAuthorizarionServers.size());
+
+        String authorizationServer = jsonAuthorizarionServers.getString(0);
+        assertTrue(authorizationServer.startsWith("http://localhost:"));
+        assertTrue(authorizationServer.endsWith(authorizationServerSuffix));
+
+        if (scopes != null) {
+            JsonArray scopesArray = jsonMetadata.getJsonArray(OidcConstants.RESOURCE_METADATA_SCOPES);
+            assertEquals(scopes.size(), scopesArray.size());
+            assertEquals(scopes, scopesArray.stream().collect(Collectors.toSet()));
+        }
     }
 }

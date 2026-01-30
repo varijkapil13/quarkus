@@ -44,6 +44,8 @@ import org.jboss.resteasy.reactive.common.util.CaseInsensitiveMap;
 import io.smallrye.common.vertx.VertxContext;
 import io.smallrye.stork.api.ServiceInstance;
 import io.vertx.core.Context;
+import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientRequest;
 
 public class ClientRequestContextImpl implements ResteasyReactiveClientRequestContext {
 
@@ -65,7 +67,7 @@ public class ClientRequestContextImpl implements ResteasyReactiveClientRequestCo
         // Always create a duplicated context because each REST Client invocation must have its own context
         // A separate context allows integrations like OTel to create a separate Span for each invocation (expected)
         Context current = client.vertx.getOrCreateContext();
-        this.context = VertxContext.createNewDuplicatedContext(current);
+        this.context = VertxContext.newNestedContext(current);
         restClientRequestContext.properties.put(VERTX_CONTEXT_PROPERTY, context);
     }
 
@@ -87,6 +89,18 @@ public class ClientRequestContextImpl implements ResteasyReactiveClientRequestCo
     @Override
     public void setCallStatsCollector(ServiceInstance statCollectingServiceInstance) {
         restClientRequestContext.setCallStatsCollector(statCollectingServiceInstance);
+    }
+
+    @Override
+    public <T> T unwrap(Class<T> theType) {
+        if (theType == RestClientRequestContext.class) {
+            return (T) restClientRequestContext;
+        } else if (theType == HttpClientRequest.class) {
+            return (T) restClientRequestContext.getHttpClientRequest();
+        } else if (theType == HttpClientOptions.class) {
+            return (T) restClientRequestContext.getHttpClientOptions();
+        }
+        return null;
     }
 
     @Override

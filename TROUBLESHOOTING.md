@@ -133,6 +133,12 @@ Stop the application with `CTRL+C` once you have gathered what you want (e.g. ju
 It will dump the profiling information.
 The name of the file is in the `file=` parameter.
 
+For the allocation case, you obtain a JFR file, you can convert it to your typical Async Profiler flamegraph HTML output with:
+
+```shell script
+java -cp ${PATH_TO_ASYNC_PROFILER}/lib/converter.jar jfr2flame startup-alloc-profile.jfr --alloc --total startup-alloc-profile.html
+```
+
 > [!TIP]  
 > You can avoid needing to stop the application manually by writing a custom main that stops the application once it boots up
 > 
@@ -156,13 +162,7 @@ The name of the file is in the `file=` parameter.
 >         }
 >     }
 > }
-```
-
-For the allocation case, you obtain a JFR file, you can convert it to your typical Async Profiler flamegraph HTML output with:
-
-```shell script
-java -cp ${PATH_TO_ASYNC_PROFILER}/lib/converter.jar jfr2flame startup-alloc-profile.jfr --alloc --total startup-alloc-profile.html
-```
+> ```
 
 Note that short options are not supported inside the agent, you need to use their long versions.
 
@@ -202,11 +202,18 @@ You can also configure the `jvm.args` system property directly inside the `quark
 When trying to debug startup performance, it is convenient to log build steps execution time.
 This can be achieved by adding the following system property: `-Dquarkus.debug.print-startup-times=true` in dev mode or when launching the JAR.
 
-There is also a nice visualization of build steps available in the Dev UI located here: <http://localhost:8080/q/dev/build-steps>.
+There is also a nice visualization of build steps available in the Dev UI located here: <http://localhost:8080/q/dev-ui/build-metrics-build-steps>.
 
-If you want to have the same visualization of build steps processing when building your application, you can use the `quarkus.debug.dump-build-metrics=true` property.
-For example using `mvn package -Dquarkus.debug.dump-build-metrics=true`, will generate a `build-metrics.json` in your `target` repository that you can process via the quarkus-build-report application available here <https://github.com/mkouba/quarkus-build-report>.
+If you want to have a similar visualization of build steps processing when building your application, you can use the `quarkus.builder.metrics.enabled` property.
+For example using `mvn package -Dquarkus.builder.metrics.enabled=true`, will generate a `build-metrics.json` in your `target` repository.
+The generated file can be processed with the `quarkus-build-report` application available here <https://github.com/mkouba/quarkus-build-report>.
 This application will generate a `report.html` that you can open in your browser.
+In Quarkus CLI, you can simply add the `--report` option and the build report will be generated automatically: `quarkus build --report`.  
+
+There is also the `quarkus.builder.metrics.extended-capture` config property.
+If set to `true` then the collection of metrics is enhanced but the size of the generated JSON file may grow significantly.
+That's why it's turned off by default.
+In Quarkus CLI, you will need to add the `--ext-capture` option: `quarkus build --report --ext-capture`.
 
 ## What about Windows?
 

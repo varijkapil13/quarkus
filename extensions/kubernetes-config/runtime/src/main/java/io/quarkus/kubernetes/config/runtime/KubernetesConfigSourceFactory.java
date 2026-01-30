@@ -84,7 +84,7 @@ class KubernetesConfigSourceFactory implements ConfigSourceFactory {
 
     private boolean isExplicitlyDisabled(ConfigSourceContext context) {
         ConfigValue configValue = context.getValue("quarkus.kubernetes-config.enabled");
-        if ("DefaultValuesConfigSource".equals(configValue.getConfigSourceName())) {
+        if (configValue.isDefault()) {
             return false;
         }
         if (configValue.getValue() != null) {

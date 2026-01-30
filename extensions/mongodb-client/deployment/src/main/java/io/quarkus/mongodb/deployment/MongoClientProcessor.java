@@ -57,6 +57,7 @@ import io.quarkus.deployment.builditem.AdditionalIndexedClassesBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.ExtensionSslNativeSupportBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
+import io.quarkus.deployment.builditem.ModuleEnableNativeAccessBuildItem;
 import io.quarkus.deployment.builditem.SslNativeConfigBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
@@ -71,9 +72,9 @@ import io.quarkus.mongodb.runtime.MongoClientCustomizer;
 import io.quarkus.mongodb.runtime.MongoClientRecorder;
 import io.quarkus.mongodb.runtime.MongoClientSupport;
 import io.quarkus.mongodb.runtime.MongoClients;
+import io.quarkus.mongodb.runtime.MongoConfig;
 import io.quarkus.mongodb.runtime.MongoReactiveContextProvider;
 import io.quarkus.mongodb.runtime.MongoServiceBindingConverter;
-import io.quarkus.mongodb.runtime.MongodbConfig;
 import io.quarkus.mongodb.runtime.dns.MongoDnsClient;
 import io.quarkus.mongodb.runtime.dns.MongoDnsClientProvider;
 import io.quarkus.mongodb.tracing.MongoTracingCommandListener;
@@ -117,7 +118,7 @@ public class MongoClientProcessor {
 
     @BuildStep
     AdditionalIndexedClassesBuildItem includeMongoCommandListener(MongoClientBuildTimeConfig buildTimeConfig) {
-        if (buildTimeConfig.tracingEnabled) {
+        if (buildTimeConfig.tracingEnabled()) {
             return new AdditionalIndexedClassesBuildItem(
                     MongoTracingCommandListener.class.getName(),
                     MongoReactiveContextProvider.class.getName());
@@ -130,7 +131,7 @@ public class MongoClientProcessor {
             BuildProducer<AdditionalIndexedClassesBuildItem> additionalIndexedClasses,
             MongoClientBuildTimeConfig buildTimeConfig,
             Optional<MetricsCapabilityBuildItem> metricsCapability) {
-        if (!buildTimeConfig.metricsEnabled) {
+        if (!buildTimeConfig.metricsEnabled()) {
             return;
         }
         boolean withMicrometer = metricsCapability.map(cap -> cap.metricsSupported(MetricsFactory.MICROMETER))
@@ -259,11 +260,9 @@ public class MongoClientProcessor {
 
         // Construction of MongoClient isn't compatible with the MetricsFactoryConsumer pattern.
         // Use a supplier to defer construction of the pool listener for the supported metrics system
-        if (buildTimeConfig.metricsEnabled && metricsCapability.isPresent()) {
+        if (buildTimeConfig.metricsEnabled() && metricsCapability.isPresent()) {
             if (metricsCapability.get().metricsSupported(MetricsFactory.MICROMETER)) {
                 return new MongoConnectionPoolListenerBuildItem(recorder.createMicrometerConnectionPoolListener());
-            } else {
-                return new MongoConnectionPoolListenerBuildItem(recorder.createMPMetricsConnectionPoolListener());
             }
         }
         return null;
@@ -281,7 +280,7 @@ public class MongoClientProcessor {
     void connectionNames(
             List<MongoClientNameBuildItem> mongoClientNames,
             BuildProducer<MongoConnectionNameBuildItem> mongoConnections) {
-        mongoConnections.produce(new MongoConnectionNameBuildItem(MongoClientBeanUtil.DEFAULT_MONGOCLIENT_NAME));
+        mongoConnections.produce(new MongoConnectionNameBuildItem(MongoConfig.DEFAULT_CLIENT_NAME));
         for (MongoClientNameBuildItem bi : mongoClientNames) {
             mongoConnections.produce(new MongoConnectionNameBuildItem(bi.getName()));
         }
@@ -338,7 +337,6 @@ public class MongoClientProcessor {
             BeanRegistrationPhaseBuildItem registrationPhase,
             List<MongoClientNameBuildItem> mongoClientNames,
             MongoClientBuildTimeConfig mongoClientBuildTimeConfig,
-            MongodbConfig mongodbConfig,
             List<MongoUnremovableClientsBuildItem> mongoUnremovableClientsBuildItem,
             BuildProducer<SyntheticBeanBuildItem> syntheticBeanBuildItemBuildProducer,
             VertxBuildItem vertxBuildItem) {
@@ -347,7 +345,7 @@ public class MongoClientProcessor {
 
         boolean createDefaultBlockingMongoClient = false;
         boolean createDefaultReactiveMongoClient = false;
-        if (makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients) {
+        if (makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients()) {
             // all clients are expected to exist in this case
             createDefaultBlockingMongoClient = true;
             createDefaultReactiveMongoClient = true;
@@ -368,53 +366,53 @@ public class MongoClientProcessor {
         }
 
         if (createDefaultBlockingMongoClient) {
-            syntheticBeanBuildItemBuildProducer.produce(createBlockingSyntheticBean(recorder, mongodbConfig,
-                    makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients,
-                    MongoClientBeanUtil.DEFAULT_MONGOCLIENT_NAME, false));
+            syntheticBeanBuildItemBuildProducer.produce(createBlockingSyntheticBean(recorder,
+                    makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients(),
+                    MongoConfig.DEFAULT_CLIENT_NAME, false));
         }
         if (createDefaultReactiveMongoClient) {
-            syntheticBeanBuildItemBuildProducer.produce(createReactiveSyntheticBean(recorder, mongodbConfig,
-                    makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients,
-                    MongoClientBeanUtil.DEFAULT_MONGOCLIENT_NAME, false));
+            syntheticBeanBuildItemBuildProducer.produce(createReactiveSyntheticBean(recorder,
+                    makeUnremovable || mongoClientBuildTimeConfig.forceDefaultClients(),
+                    MongoConfig.DEFAULT_CLIENT_NAME, false));
         }
 
         for (MongoClientNameBuildItem mongoClientName : mongoClientNames) {
             // named blocking client
             syntheticBeanBuildItemBuildProducer
-                    .produce(createBlockingSyntheticBean(recorder, mongodbConfig, makeUnremovable, mongoClientName.getName(),
+                    .produce(createBlockingSyntheticBean(recorder, makeUnremovable, mongoClientName.getName(),
                             mongoClientName.isAddQualifier()));
             // named reactive client
             syntheticBeanBuildItemBuildProducer
-                    .produce(createReactiveSyntheticBean(recorder, mongodbConfig, makeUnremovable, mongoClientName.getName(),
+                    .produce(createReactiveSyntheticBean(recorder, makeUnremovable, mongoClientName.getName(),
                             mongoClientName.isAddQualifier()));
         }
 
-        recorder.performInitialization(mongodbConfig, vertxBuildItem.getVertx());
+        recorder.performInitialization(vertxBuildItem.getVertx());
     }
 
-    private SyntheticBeanBuildItem createBlockingSyntheticBean(MongoClientRecorder recorder, MongodbConfig mongodbConfig,
+    private SyntheticBeanBuildItem createBlockingSyntheticBean(MongoClientRecorder recorder,
             boolean makeUnremovable, String clientName, boolean addMongoClientQualifier) {
 
         SyntheticBeanBuildItem.ExtendedBeanConfigurator configurator = SyntheticBeanBuildItem
                 .configure(MongoClient.class)
                 .scope(ApplicationScoped.class)
-                // pass the runtime config into the recorder to ensure that the DataSource related beans
-                // are created after runtime configuration has been set up
-                .supplier(recorder.mongoClientSupplier(clientName, mongodbConfig))
+                .supplier(recorder.mongoClientSupplier(clientName))
+                .checkActive(recorder.checkActive(clientName))
+                .startup()
                 .setRuntimeInit();
 
         return applyCommonBeanConfig(makeUnremovable, clientName, addMongoClientQualifier, configurator, false);
     }
 
-    private SyntheticBeanBuildItem createReactiveSyntheticBean(MongoClientRecorder recorder, MongodbConfig mongodbConfig,
+    private SyntheticBeanBuildItem createReactiveSyntheticBean(MongoClientRecorder recorder,
             boolean makeUnremovable, String clientName, boolean addMongoClientQualifier) {
 
         SyntheticBeanBuildItem.ExtendedBeanConfigurator configurator = SyntheticBeanBuildItem
                 .configure(ReactiveMongoClient.class)
                 .scope(ApplicationScoped.class)
-                // pass the runtime config into the recorder to ensure that the DataSource related beans
-                // are created after runtime configuration has been set up
-                .supplier(recorder.reactiveMongoClientSupplier(clientName, mongodbConfig))
+                .supplier(recorder.reactiveMongoClientSupplier(clientName))
+                .checkActive(recorder.checkActive(clientName))
+                .startup()
                 .setRuntimeInit();
 
         return applyCommonBeanConfig(makeUnremovable, clientName, addMongoClientQualifier, configurator, true);
@@ -426,7 +424,7 @@ public class MongoClientProcessor {
             configurator.unremovable();
         }
 
-        if (MongoClientBeanUtil.isDefault(clientName)) {
+        if (MongoConfig.isDefaultClient(clientName)) {
             configurator.addQualifier(Default.class);
         } else {
             String namedQualifier = MongoClientBeanUtil.namedQualifier(clientName, isReactive);
@@ -471,7 +469,7 @@ public class MongoClientProcessor {
     @BuildStep
     HealthBuildItem addHealthCheck(MongoClientBuildTimeConfig buildTimeConfig) {
         return new HealthBuildItem("io.quarkus.mongodb.health.MongoHealthCheck",
-                buildTimeConfig.healthEnabled);
+                buildTimeConfig.healthEnabled());
     }
 
     @BuildStep
@@ -507,7 +505,7 @@ public class MongoClientProcessor {
                     String clientName = name.get().value().asString();
                     customizers.computeIfAbsent(clientName, k -> new ArrayList<>()).add(bean.getBeanClass().toString());
                 } else {
-                    customizers.computeIfAbsent(MongoClientBeanUtil.DEFAULT_MONGOCLIENT_NAME, k -> new ArrayList<>())
+                    customizers.computeIfAbsent(MongoConfig.DEFAULT_CLIENT_NAME, k -> new ArrayList<>())
                             .add(bean.getBeanClass().toString());
                 }
             }
@@ -520,5 +518,11 @@ public class MongoClientProcessor {
                                 + String.join(", ", entry.getValue()))));
             }
         }
+    }
+
+    @BuildStep
+    ModuleEnableNativeAccessBuildItem mongoCryptEnableNativeAccess() {
+        // mongodb-crypt uses JNI to load libmongocrypt native library for client-side encryption
+        return new ModuleEnableNativeAccessBuildItem("com.mongodb.crypt.capi");
     }
 }

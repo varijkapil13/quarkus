@@ -19,12 +19,13 @@ import io.quarkus.oidc.IdToken;
 import io.quarkus.oidc.IdTokenCredential;
 import io.quarkus.oidc.OIDCException;
 import io.quarkus.oidc.OidcConfigurationMetadata;
+import io.quarkus.oidc.OidcProviderClient;
 import io.quarkus.oidc.RefreshToken;
 import io.quarkus.oidc.UserInfo;
 import io.quarkus.oidc.common.runtime.OidcConstants;
 import io.quarkus.security.Authenticated;
+import io.quarkus.security.identity.CurrentIdentityAssociation;
 import io.quarkus.security.identity.SecurityIdentity;
-import io.quarkus.security.runtime.SecurityIdentityAssociation;
 import io.vertx.ext.web.RoutingContext;
 
 @Path("/web-app")
@@ -35,7 +36,7 @@ public class ProtectedResource {
     SecurityIdentity identity;
 
     @Inject
-    SecurityIdentityAssociation securityIdentityAssociation;
+    CurrentIdentityAssociation securityIdentityAssociation;
 
     @Inject
     Principal principal;
@@ -55,6 +56,9 @@ public class ProtectedResource {
 
     @Inject
     AccessTokenCredential accessTokenCredential;
+
+    @Inject
+    OidcProviderClient oidcProviderClient;
 
     @Inject
     RefreshToken refreshToken;
@@ -97,6 +101,30 @@ public class ProtectedResource {
     @Path("configMetadataScopes")
     public String configMetadataScopes() {
         return configMetadata.getSupportedScopes().stream().collect(Collectors.joining(","));
+    }
+
+    @GET
+    @Path("configMetadataResponseTypes")
+    public String configMetadataResponseTypes() {
+        return configMetadata.getSupportedResponseTypes().stream().collect(Collectors.joining(","));
+    }
+
+    @GET
+    @Path("configMetadataSubjectTypes")
+    public String configMetadataSubjectTypes() {
+        return configMetadata.getSupportedSubjectTypes().stream().collect(Collectors.joining(","));
+    }
+
+    @GET
+    @Path("configMetadataIdTokenSigningAlgorithms")
+    public String configMetadataIdTokenSigningAlgorithms() {
+        return configMetadata.getSupportedIdTokenSigningAlgorithms().stream().collect(Collectors.joining(","));
+    }
+
+    @GET
+    @Path("configMetadataCodeChallengeMethods")
+    public String configMetadataCodeChallengeMethods() {
+        return configMetadata.getSupportedCodeChallengeMethods().stream().collect(Collectors.joining(","));
     }
 
     @GET
@@ -189,7 +217,13 @@ public class ProtectedResource {
             throw new OIDCException("Access token values are not equal");
         }
 
-        return accessToken.getRawToken() != null && !accessToken.getRawToken().isEmpty() ? "AT injected" : "no access";
+        return accessToken.getRawToken() != null && !accessToken.getRawToken().isEmpty()
+                ? "AT injected, active: " + isTokenActive()
+                : "no access";
+    }
+
+    private boolean isTokenActive() {
+        return oidcProviderClient.introspectAccessToken(accessTokenCredential.getToken()).await().indefinitely().isActive();
     }
 
     @GET
@@ -276,8 +310,44 @@ public class ProtectedResource {
     }
 
     @GET
+    @Path("refresh/tenant-restore-query-keep-redirect-params")
+    public String getTenantRestoreQueryKeepRedirectParams(@QueryParam("context") String context) {
+        return getRefreshToken() + ";context=" + context;
+    }
+
+    @GET
+    @Path("refresh/tenant-restore-query-keep-redirect-params/callback")
+    public String getTenantRestoreQueryKeepRedirectParamsCallback() {
+        throw new InternalServerErrorException("This method must not be invoked");
+    }
+
+    @GET
     @Path("refresh-query")
     public String getRefreshTokenQuery(@QueryParam("a") String aValue) {
         return getRefreshToken() + ":" + aValue;
+    }
+
+    @GET
+    @Path("pushed-authorization-request/disabled-par-tenant-client-secret")
+    public String pushedAuthorizationRequestTenantDisabledParClientSecret() {
+        return principal.getName();
+    }
+
+    @GET
+    @Path("pushed-authorization-request/tenant-client-secret")
+    public String pushedAuthorizationRequestTenantClientSecret() {
+        return principal.getName();
+    }
+
+    @GET
+    @Path("pushed-authorization-request/tenant-jwt")
+    public String pushedAuthorizationRequestTenantJwt() {
+        return principal.getName();
+    }
+
+    @GET
+    @Path("pushed-authorization-request/disabled-par-tenant-jwt")
+    public String disabledPushedAuthorizationRequestTenantJwt() {
+        return principal.getName();
     }
 }

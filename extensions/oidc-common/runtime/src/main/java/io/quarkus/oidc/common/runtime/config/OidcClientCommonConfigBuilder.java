@@ -13,6 +13,7 @@ import io.quarkus.oidc.common.runtime.config.OidcClientCommonConfig.Credentials.
 import io.quarkus.oidc.common.runtime.config.OidcClientCommonConfig.Credentials.Provider;
 import io.quarkus.oidc.common.runtime.config.OidcClientCommonConfig.Credentials.Secret;
 import io.quarkus.oidc.common.runtime.config.OidcClientCommonConfig.Credentials.Secret.Method;
+import io.smallrye.config.SmallRyeConfigBuilder;
 
 public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigBuilder<T> {
 
@@ -169,10 +170,7 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
         private Jwt jwt;
 
         public CredentialsBuilder() {
-            this.builder = null;
-            this.secret = Optional.empty();
-            this.clientSecret = new SecretBuilder<>().build();
-            this.jwt = new JwtBuilder<>().build();
+            this(getConfigBuilderWithDefaults());
         }
 
         public CredentialsBuilder(OidcClientCommonConfigBuilder<T> builder) {
@@ -267,6 +265,21 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
          */
         public Credentials build() {
             return new CredentialsImpl(secret, clientSecret, jwt);
+        }
+
+        private static <T> OidcClientCommonConfigBuilder<T> getConfigBuilderWithDefaults() {
+            final OidcClientCommonConfig clientCommonConfig = new SmallRyeConfigBuilder()
+                    .addDiscoveredConverters()
+                    .withMapping(OidcClientCommonConfig.class)
+                    .build()
+                    .getConfigMapping(OidcClientCommonConfig.class);
+            return new OidcClientCommonConfigBuilder<>(clientCommonConfig) {
+                @Override
+                protected T getBuilder() {
+                    throw new UnsupportedOperationException(
+                            "Use the 'OidcClientCommonConfigBuilder.CredentialsBuilder#build' method instead");
+                }
+            };
         }
     }
 
@@ -471,8 +484,9 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
 
         private record JwtImpl(Source source, Optional<String> secret, Provider secretProvider, Optional<String> key,
                 Optional<String> keyFile, Optional<String> keyStoreFile, Optional<String> keyStorePassword,
-                Optional<String> keyId, Optional<String> keyPassword, Optional<String> audience, Optional<String> tokenKeyId,
-                Optional<String> issuer, Optional<String> subject, Map<String, String> claims,
+                Optional<String> keyId, Optional<String> keyPassword, Optional<String> audience,
+                boolean keepAudienceTrailingSlash,
+                Optional<String> tokenKeyId, Optional<String> issuer, Optional<String> subject, Map<String, String> claims,
                 Optional<String> signatureAlgorithm, int lifespan, boolean assertion,
                 Optional<Path> tokenPath) implements Jwt {
 
@@ -490,6 +504,7 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
         private Optional<String> keyId;
         private Optional<String> keyPassword;
         private Optional<String> audience;
+        private boolean keepAudienceTrailingSlash;
         private Optional<String> tokenKeyId;
         private Optional<String> issuer;
         private Optional<String> subject;
@@ -510,6 +525,7 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
             this.keyId = Optional.empty();
             this.keyPassword = Optional.empty();
             this.audience = Optional.empty();
+            this.keepAudienceTrailingSlash = false;
             this.tokenKeyId = Optional.empty();
             this.issuer = Optional.empty();
             this.subject = Optional.empty();
@@ -535,6 +551,7 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
             this.keyId = jwt.keyId();
             this.keyPassword = jwt.keyPassword();
             this.audience = jwt.audience();
+            this.keepAudienceTrailingSlash = jwt.keepAudienceTrailingSlash();
             this.tokenKeyId = jwt.tokenKeyId();
             this.issuer = jwt.issuer();
             this.subject = jwt.subject();
@@ -654,6 +671,23 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
         }
 
         /**
+         * @param keepAudienceTrailingSlash {@link Jwt#keepAudienceTrailingSlash()}
+         * @return this builder
+         */
+        public JwtBuilder<T> keepAudienceTrailingSlash() {
+            return keepAudienceTrailingSlash(true);
+        }
+
+        /**
+         * @param keepAudienceTrailingSlash {@link Jwt#keepAudienceTrailingSlash()}
+         * @return this builder
+         */
+        public JwtBuilder<T> keepAudienceTrailingSlash(boolean keepAudienceTrailingSlash) {
+            this.keepAudienceTrailingSlash = keepAudienceTrailingSlash;
+            return this;
+        }
+
+        /**
          * @param tokenKeyId {@link Jwt#tokenKeyId()}
          * @return this builder
          */
@@ -755,7 +789,8 @@ public abstract class OidcClientCommonConfigBuilder<T> extends OidcCommonConfigB
          */
         public Jwt build() {
             return new JwtImpl(source, secret, secretProvider, key, keyFile, keyStoreFile, keyStorePassword, keyId, keyPassword,
-                    audience, tokenKeyId, issuer, subject, Map.copyOf(claims), signatureAlgorithm, lifespan, assertion,
+                    audience, keepAudienceTrailingSlash, tokenKeyId, issuer, subject, Map.copyOf(claims), signatureAlgorithm,
+                    lifespan, assertion,
                     tokenPath);
         }
     }

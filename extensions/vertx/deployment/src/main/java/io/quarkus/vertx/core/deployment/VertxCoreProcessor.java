@@ -1,11 +1,11 @@
 package io.quarkus.vertx.core.deployment;
 
+import static io.quarkus.arc.processor.DotNames.APPLICATION_SCOPED;
+
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.net.ServerSocket;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -31,6 +31,8 @@ import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
 import io.quarkus.arc.deployment.UnremovableBeanBuildItem;
 import io.quarkus.bootstrap.classloading.QuarkusClassLoader;
+import io.quarkus.deployment.Capabilities;
+import io.quarkus.deployment.Capability;
 import io.quarkus.deployment.IsDevelopment;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
@@ -52,13 +54,12 @@ import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
 import io.quarkus.deployment.logging.LogCleanupFilterBuildItem;
 import io.quarkus.gizmo.Gizmo;
+import io.quarkus.mutiny.deployment.MutinyRuntimeInitBuildItem;
 import io.quarkus.netty.deployment.EventLoopSupplierBuildItem;
-import io.quarkus.runtime.ThreadPoolConfig;
 import io.quarkus.vertx.VertxOptionsCustomizer;
 import io.quarkus.vertx.core.runtime.VertxCoreRecorder;
 import io.quarkus.vertx.core.runtime.VertxLocalsHelper;
 import io.quarkus.vertx.core.runtime.VertxLogDelegateFactory;
-import io.quarkus.vertx.core.runtime.config.VertxConfiguration;
 import io.quarkus.vertx.core.runtime.context.SafeVertxContextInterceptor;
 import io.quarkus.vertx.deployment.VertxBuildConfig;
 import io.quarkus.vertx.mdc.provider.LateBoundMDCProvider;
@@ -103,8 +104,8 @@ class VertxCoreProcessor {
 
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
-    EventLoopCountBuildItem eventLoopCount(VertxCoreRecorder recorder, VertxConfiguration vertxConfiguration) {
-        return new EventLoopCountBuildItem(recorder.calculateEventLoopThreads(vertxConfiguration));
+    EventLoopCountBuildItem eventLoopCount(VertxCoreRecorder recorder) {
+        return new EventLoopCountBuildItem(recorder.calculateEventLoopThreads());
     }
 
     @BuildStep
@@ -221,24 +222,34 @@ class VertxCoreProcessor {
     }
 
     @BuildStep
+    @Record(ExecutionTime.RUNTIME_INIT)
+    void configureLogging(VertxCoreRecorder recorder) {
+        recorder.configureQuarkusLoggerFactory();
+    }
+
+    @BuildStep
     @Produce(ServiceStartBuildItem.class)
     @Record(value = ExecutionTime.RUNTIME_INIT)
-    CoreVertxBuildItem build(VertxCoreRecorder recorder,
-            LaunchModeBuildItem launchMode, ShutdownContextBuildItem shutdown, VertxConfiguration config,
+    CoreVertxBuildItem build(
+            VertxCoreRecorder recorder,
+            LaunchModeBuildItem launchMode,
+            ShutdownContextBuildItem shutdown,
             List<VertxOptionsConsumerBuildItem> vertxOptionsConsumers,
-            ThreadPoolConfig threadPoolConfig,
             BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
             BuildProducer<EventLoopSupplierBuildItem> eventLoops,
-            ExecutorBuildItem executorBuildItem) {
+            ExecutorBuildItem executorBuildItem,
+            MutinyRuntimeInitBuildItem mutinyRuntimeInitBuildItem) {
 
-        Collections.sort(vertxOptionsConsumers);
-        List<Consumer<VertxOptions>> consumers = new ArrayList<>(vertxOptionsConsumers.size());
-        for (VertxOptionsConsumerBuildItem x : vertxOptionsConsumers) {
-            consumers.add(x.getConsumer());
-        }
+        // Override the Mutiny infrastructure ScheduledExecutorService to dispatch scheduled operations to a Vert.x timer
+        recorder.wrapMainExecutorForMutiny(executorBuildItem.getExecutorProxy());
 
-        Supplier<Vertx> vertx = recorder.configureVertx(config, threadPoolConfig,
-                launchMode.getLaunchMode(), shutdown, consumers, executorBuildItem.getExecutorProxy());
+        List<Consumer<VertxOptions>> consumers = vertxOptionsConsumers.stream()
+                .sorted()
+                .map(VertxOptionsConsumerBuildItem::getConsumer)
+                .toList();
+
+        Supplier<Vertx> vertx = recorder.configureVertx(launchMode.getLaunchMode(), shutdown, consumers,
+                executorBuildItem.getExecutorProxy());
         syntheticBeans.produce(SyntheticBeanBuildItem.configure(Vertx.class)
                 .types(Vertx.class)
                 .scope(Singleton.class)
@@ -283,8 +294,21 @@ class VertxCoreProcessor {
 
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
-    ContextHandlerBuildItem createVertxContextHandlers(VertxCoreRecorder recorder, VertxBuildConfig buildConfig) {
-        return new ContextHandlerBuildItem(recorder.executionContextHandler(buildConfig.customizeArcContext()));
+    void dontPropagateCdiContext(BuildProducer<IgnoredContextLocalDataKeysBuildItem> ignoredContextKeysProducer,
+            VertxCoreRecorder recorder, VertxBuildConfig buildConfig) {
+        if (buildConfig.customizeArcContext()) {
+            ignoredContextKeysProducer
+                    .produce(new IgnoredContextLocalDataKeysBuildItem(recorder.getIgnoredArcContextKeysSupplier()));
+        }
+    }
+
+    @BuildStep
+    @Record(ExecutionTime.RUNTIME_INIT)
+    ContextHandlerBuildItem createVertxContextHandlers(VertxCoreRecorder recorder,
+            List<IgnoredContextLocalDataKeysBuildItem> ignoredKeysSuppliersItems) {
+        var ignoredKeysSuppliers = ignoredKeysSuppliersItems.stream()
+                .map(IgnoredContextLocalDataKeysBuildItem::getIgnoredKeysSupplier).toList();
+        return new ContextHandlerBuildItem(recorder.executionContextHandler(ignoredKeysSuppliers));
     }
 
     @BuildStep(onlyIf = IsDevelopment.class)
@@ -413,6 +437,18 @@ class VertxCoreProcessor {
         } catch (Throwable t) {
             log.debug("Failed to filter blocked thread checker", t);
             return null;
+        }
+    }
+
+    @BuildStep
+    void registerBlockingSecurityExecutor(BuildProducer<AdditionalBeanBuildItem> beanProducer,
+            Capabilities capabilities) {
+        if (capabilities.isPresent(Capability.SECURITY) || capabilities.isPresent(Capability.OIDC_CLIENT)
+                || capabilities.isPresent(Capability.OIDC_CLIENT_REGISTRATION)) {
+            beanProducer
+                    .produce(AdditionalBeanBuildItem.builder().setUnremovable()
+                            .addBeanClass(io.quarkus.vertx.core.runtime.security.VertxBlockingSecurityExecutor.class)
+                            .setDefaultScope(APPLICATION_SCOPED).build());
         }
     }
 }

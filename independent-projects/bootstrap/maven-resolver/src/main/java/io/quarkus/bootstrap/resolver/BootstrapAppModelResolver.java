@@ -10,6 +10,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -34,10 +35,10 @@ import org.eclipse.aether.version.Version;
 import io.quarkus.bootstrap.BootstrapDependencyProcessingException;
 import io.quarkus.bootstrap.model.ApplicationModel;
 import io.quarkus.bootstrap.model.ApplicationModelBuilder;
+import io.quarkus.bootstrap.resolver.maven.ApplicationDependencyResolver;
 import io.quarkus.bootstrap.resolver.maven.ApplicationDependencyTreeResolver;
 import io.quarkus.bootstrap.resolver.maven.BootstrapMavenException;
 import io.quarkus.bootstrap.resolver.maven.DependencyLoggingConfig;
-import io.quarkus.bootstrap.resolver.maven.IncubatingApplicationModelResolver;
 import io.quarkus.bootstrap.resolver.maven.MavenArtifactResolver;
 import io.quarkus.bootstrap.util.DependencyUtils;
 import io.quarkus.bootstrap.workspace.ArtifactSources;
@@ -56,12 +57,43 @@ import io.quarkus.paths.PathList;
  */
 public class BootstrapAppModelResolver implements AppModelResolver {
 
+    private static final String LEGACY_MODEL_RESOLVER_PROP = "quarkus.bootstrap.legacy-model-resolver";
+
+    /**
+     * Temporary method that will be removed once the legacy {@link ApplicationModel} resolver implementation gets removed.
+     * <p>
+     * Returns {@code true} if the system or POM property {@code quarkus.bootstrap.legacy-model-resolver}
+     * is set to {@code true}.
+     *
+     * @return true if the legacy application model resolver should be used
+     */
+    public static boolean isLegacyModelResolver(Properties projectProperties) {
+        return Boolean.parseBoolean(getLegacyModelResolverProperty(projectProperties));
+    }
+
+    /**
+     * Temporary method that will be removed once the legacy {@link ApplicationModel} resolver implementation gets removed.
+     * <p>
+     * Returns value of the system or POM property {@code quarkus.bootstrap.legacy-model-resolver}.
+     * The system property is checked first and if its value is not {@code null}, the value is returned.
+     * Otherwise, the value of the POM property is returned as the result.
+     *
+     * @return value of the system or POM property {@code quarkus.bootstrap.legacy-model-resolver} or null if it's not set
+     */
+    private static String getLegacyModelResolverProperty(Properties projectProperties) {
+        var value = System.getProperty(LEGACY_MODEL_RESOLVER_PROP);
+        if (value != null || projectProperties == null) {
+            return value;
+        }
+        return String.valueOf(projectProperties.get(LEGACY_MODEL_RESOLVER_PROP));
+    }
+
     protected final MavenArtifactResolver mvn;
     private DependencyLoggingConfig depLogConfig;
     protected boolean devmode;
     protected boolean test;
     private boolean collectReloadableDeps = true;
-    private boolean incubatingModelResolver;
+    private boolean legacyModelResolver;
     private boolean runtimeModelOnly;
 
     public BootstrapAppModelResolver(MavenArtifactResolver mvn) {
@@ -69,12 +101,12 @@ public class BootstrapAppModelResolver implements AppModelResolver {
     }
 
     /**
-     * Temporary method that will be removed once the incubating implementation becomes the default.
+     * Temporary method that will be removed once the legacy {@link ApplicationModel} resolver implementation gets removed.
      *
      * @return this application model resolver
      */
-    public BootstrapAppModelResolver setIncubatingModelResolver(boolean incubatingModelResolver) {
-        this.incubatingModelResolver = incubatingModelResolver;
+    public BootstrapAppModelResolver setLegacyModelResolver(boolean legacyModelResolver) {
+        this.legacyModelResolver = legacyModelResolver;
         return this;
     }
 
@@ -243,13 +275,12 @@ public class BootstrapAppModelResolver implements AppModelResolver {
                 .setResolvedPaths(resolvedPaths.build())
                 .setWorkspaceModule(module);
 
-        final Map<ArtifactKey, Dependency> managedMap = new HashMap<>();
+        final Map<ArtifactKey, Dependency> managedDeps = new HashMap<>();
         for (io.quarkus.maven.dependency.Dependency d : module.getDirectDependencyConstraints()) {
             if (io.quarkus.maven.dependency.Dependency.SCOPE_IMPORT.equals(d.getScope())) {
-                mvn.resolveDescriptor(toAetherArtifact(d)).getManagedDependencies()
-                        .forEach(dep -> managedMap.putIfAbsent(getKey(dep.getArtifact()), dep));
+                DependencyUtils.putAll(managedDeps, mvn.resolveDescriptor(toAetherArtifact(d)).getManagedDependencies());
             } else {
-                managedMap.put(d.getKey(), new Dependency(toAetherArtifact(d), d.getScope(), d.isOptional(),
+                managedDeps.put(d.getKey(), new Dependency(toAetherArtifact(d), d.getScope(), d.isOptional(),
                         toAetherExclusions(d.getExclusions())));
             }
         }
@@ -257,7 +288,7 @@ public class BootstrapAppModelResolver implements AppModelResolver {
         for (io.quarkus.maven.dependency.Dependency d : module.getDirectDependencies()) {
             String version = d.getVersion();
             if (version == null) {
-                final Dependency constraint = managedMap.get(d.getKey());
+                final Dependency constraint = managedDeps.get(d.getKey());
                 if (constraint == null) {
                     throw new AppModelResolverException(
                             d.toCompactCoords() + " is missing version and is not found among the dependency constraints");
@@ -268,11 +299,8 @@ public class BootstrapAppModelResolver implements AppModelResolver {
                     new DefaultArtifact(d.getGroupId(), d.getArtifactId(), d.getClassifier(), d.getType(), version),
                     d.getScope(), d.isOptional(), toAetherExclusions(d.getExclusions())));
         }
-        final List<Dependency> constraints = managedMap.isEmpty() ? List.of() : new ArrayList<>(managedMap.values());
 
-        return buildAppModel(mainDep,
-                mainArtifact, directDeps, mvn.getRepositories(),
-                Set.of(), constraints);
+        return buildAppModel(mainDep, mainArtifact, directDeps, mvn.getRepositories(), Set.of(), managedDeps);
     }
 
     private ApplicationModel doResolveModel(ArtifactCoords coords,
@@ -285,11 +313,11 @@ public class BootstrapAppModelResolver implements AppModelResolver {
         }
         Artifact mvnArtifact = toAetherArtifact(coords);
 
-        List<Dependency> managedDeps = List.of();
+        Map<ArtifactKey, Dependency> managedDeps = null;
         List<RemoteRepository> managedRepos = List.of();
         if (managingProject != null) {
             final ArtifactDescriptorResult managingDescr = mvn.resolveDescriptor(toAetherArtifact(managingProject));
-            managedDeps = managingDescr.getManagedDependencies();
+            managedDeps = DependencyUtils.toMap(managingDescr.getManagedDependencies());
             managedRepos = mvn.newResolutionRepositories(managingDescr.getRepositories());
         }
 
@@ -298,33 +326,18 @@ public class BootstrapAppModelResolver implements AppModelResolver {
         mvnArtifact = toAetherArtifact(appArtifact);
         final ArtifactDescriptorResult appArtifactDescr = resolveDescriptor(mvnArtifact, aggregatedRepos);
 
-        Map<ArtifactKey, String> managedVersions = Map.of();
-        if (!managedDeps.isEmpty()) {
-            final List<Dependency> mergedManagedDeps = new ArrayList<>(
-                    managedDeps.size() + appArtifactDescr.getManagedDependencies().size());
-            managedVersions = new HashMap<>(managedDeps.size());
-            for (Dependency dep : managedDeps) {
-                managedVersions.put(getKey(dep.getArtifact()), dep.getArtifact().getVersion());
-                mergedManagedDeps.add(dep);
-            }
-            for (Dependency dep : appArtifactDescr.getManagedDependencies()) {
-                final ArtifactKey key = getKey(dep.getArtifact());
-                if (!managedVersions.containsKey(key)) {
-                    mergedManagedDeps.add(dep);
-                }
-            }
-            managedDeps = mergedManagedDeps;
+        if (managedDeps != null && !managedDeps.isEmpty()) {
+            DependencyUtils.putAll(managedDeps, appArtifactDescr.getManagedDependencies());
         } else {
-            managedDeps = appArtifactDescr.getManagedDependencies();
+            managedDeps = DependencyUtils.toMap(appArtifactDescr.getManagedDependencies());
         }
 
-        directMvnDeps = DependencyUtils.mergeDeps(directMvnDeps, appArtifactDescr.getDependencies(), managedVersions, Set.of());
+        directMvnDeps = DependencyUtils.mergeDependencies(directMvnDeps, appArtifactDescr.getDependencies(), managedDeps,
+                Set.of());
         aggregatedRepos = mvn.aggregateRepositories(aggregatedRepos,
                 mvn.newResolutionRepositories(appArtifactDescr.getRepositories()));
 
-        return buildAppModel(appArtifact,
-                mvnArtifact, directMvnDeps, aggregatedRepos,
-                reloadableModules, managedDeps);
+        return buildAppModel(appArtifact, mvnArtifact, directMvnDeps, aggregatedRepos, reloadableModules, managedDeps);
     }
 
     private Set<String> getExcludedScopes() {
@@ -339,7 +352,7 @@ public class BootstrapAppModelResolver implements AppModelResolver {
 
     private ApplicationModel buildAppModel(ResolvedDependencyBuilder appArtifact,
             Artifact artifact, List<Dependency> directDeps, List<RemoteRepository> repos,
-            Set<ArtifactKey> reloadableModules, List<Dependency> managedDeps)
+            Set<ArtifactKey> reloadableModules, Map<ArtifactKey, Dependency> managedDeps)
             throws AppModelResolverException {
 
         final ApplicationModelBuilder appBuilder = new ApplicationModelBuilder().setAppArtifact(appArtifact);
@@ -363,24 +376,15 @@ public class BootstrapAppModelResolver implements AppModelResolver {
             }
             directDeps = filtered;
         }
-        var collectRtDepsRequest = MavenArtifactResolver.newCollectRequest(artifact, directDeps, managedDeps, List.of(), repos);
+        var collectRtDepsRequest = MavenArtifactResolver.newCollectRequest(artifact, directDeps,
+                new ArrayList<>(managedDeps.values()), List.of(), repos);
         try {
             long start = 0;
             boolean logTime = false;
             if (logTime) {
                 start = System.currentTimeMillis();
             }
-            if (incubatingModelResolver) {
-                IncubatingApplicationModelResolver.newInstance()
-                        .setArtifactResolver(mvn)
-                        .setApplicationModelBuilder(appBuilder)
-                        .setCollectReloadableModules(collectReloadableDeps && reloadableModules.isEmpty())
-                        .setCollectCompileOnly(filteredProvidedDeps)
-                        .setDependencyLogging(depLogConfig)
-                        .setRuntimeModelOnly(runtimeModelOnly)
-                        .setDevMode(devmode)
-                        .resolve(collectRtDepsRequest);
-            } else {
+            if (legacyModelResolver) {
                 ApplicationDependencyTreeResolver.newInstance()
                         .setArtifactResolver(mvn)
                         .setApplicationModelBuilder(appBuilder)
@@ -389,12 +393,24 @@ public class BootstrapAppModelResolver implements AppModelResolver {
                         .setBuildTreeConsumer(depLogConfig == null ? null : depLogConfig.getMessageConsumer())
                         .setRuntimeModelOnly(runtimeModelOnly)
                         .setDevMode(devmode)
+                        .setManagedDependencies(managedDeps)
+                        .resolve(collectRtDepsRequest);
+            } else {
+                ApplicationDependencyResolver.newInstance()
+                        .setArtifactResolver(mvn)
+                        .setApplicationModelBuilder(appBuilder)
+                        .setCollectReloadableModules(collectReloadableDeps && reloadableModules.isEmpty())
+                        .setCollectCompileOnly(filteredProvidedDeps)
+                        .setDependencyLogging(depLogConfig)
+                        .setRuntimeModelOnly(runtimeModelOnly)
+                        .setDevMode(devmode)
+                        .setManagedDependencies(managedDeps)
                         .resolve(collectRtDepsRequest);
             }
             if (logTime) {
                 System.err.println(
-                        "Application model resolved in " + (System.currentTimeMillis() - start) + "ms, incubating="
-                                + incubatingModelResolver);
+                        "Application model resolved in " + (System.currentTimeMillis() - start) + "ms, legacy="
+                                + legacyModelResolver);
             }
         } catch (BootstrapDependencyProcessingException e) {
             throw new AppModelResolverException(

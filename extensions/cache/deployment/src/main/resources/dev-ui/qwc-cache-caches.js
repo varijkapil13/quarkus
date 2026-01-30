@@ -11,6 +11,7 @@ import '@vaadin/grid';
 import { columnBodyRenderer } from '@vaadin/grid/lit.js';
 import '@vaadin/grid/vaadin-grid-sort-column.js';
 import './qwc-cache-keys.js';
+import { msg, updateWhenLocaleChanges } from 'localization';
 
 export class QwcCacheCaches extends LitElement {
 
@@ -18,6 +19,12 @@ export class QwcCacheCaches extends LitElement {
 
     // Component style
     static styles = css`
+        .datatable {
+            height: 100%;
+        }
+        .caches {
+            height: 100%;
+        }
         .button {
             background-color: transparent;
             cursor: pointer;
@@ -35,6 +42,7 @@ export class QwcCacheCaches extends LitElement {
     
     constructor() {
         super();
+        updateWhenLocaleChanges(this);
         this._selectedCache = null;
     }
 
@@ -65,7 +73,7 @@ export class QwcCacheCaches extends LitElement {
                 return this._renderCacheTable();
             }
         } else {
-            return html`<span>Loading caches...</span>`;
+            return html`<span>${msg('Loading caches...', { id: 'quarkus-cache-loading-caches' })}</span>`;
         }
     }
 
@@ -74,14 +82,15 @@ export class QwcCacheCaches extends LitElement {
     _renderCacheTable() {
         let caches = [...this._caches.values()];
         return html`
+            <div class="caches">
                 <vaadin-grid .items="${caches}" class="datatable" theme="no-border">
                     <vaadin-grid-column auto-width
-                                        header="Name"
+                                        header=${msg('Name', { id: 'quarkus-cache-name' })}
                                         ${columnBodyRenderer(this._nameRenderer, [])}>
                     </vaadin-grid-column>
 
                     <vaadin-grid-column auto-width
-                                        header="Size"
+                                        header=${msg('Size', { id: 'quarkus-cache-size' })}
                                         path="size">
                     </vaadin-grid-column>
 
@@ -90,11 +99,12 @@ export class QwcCacheCaches extends LitElement {
                                         ${columnBodyRenderer(this._actionRenderer, [])}
                                         resizable>
                     </vaadin-grid-column>
-                </vaadin-grid>`;
+                </vaadin-grid>
+            </div>`;
     }
     
     _renderCacheKeys(){
-        return html`<qwc-cache-keys 
+        return html`<qwc-cache-keys extensionName="${this.jsonRpc.getExtensionName()}"
                         cacheName="${this._selectedCache.name}"
                         @cache-keys-back=${this._showCacheTable}></qwc-cache-keys>`;
     }
@@ -102,11 +112,11 @@ export class QwcCacheCaches extends LitElement {
     _actionRenderer(cache) {
         return html`
             <vaadin-button theme="small" @click=${() => this._clear(cache.name)} class="button">
-                <vaadin-icon class="clearIcon" icon="font-awesome-solid:broom"></vaadin-icon> Clear
+                <vaadin-icon class="clearIcon" icon="font-awesome-solid:broom"></vaadin-icon> ${msg('Clear', { id: 'quarkus-cache-clear' })}
             </vaadin-button>
             &nbsp;|&nbsp;
             <vaadin-button theme="small" @click=${() => this._showCacheKeys(cache)} class="button">
-                <vaadin-icon class="keysIcon" icon="font-awesome-solid:key"></vaadin-icon> Keys
+                <vaadin-icon class="keysIcon" icon="font-awesome-solid:key"></vaadin-icon> ${msg('Keys', { id: 'quarkus-cache-keys-button' })}
             </vaadin-button>`;
     }
 

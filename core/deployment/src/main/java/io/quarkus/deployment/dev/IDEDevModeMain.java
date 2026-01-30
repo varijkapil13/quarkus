@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
@@ -12,11 +13,10 @@ import org.jboss.logging.Logger;
 
 import io.quarkus.bootstrap.BootstrapConstants;
 import io.quarkus.bootstrap.BootstrapGradleException;
+import io.quarkus.bootstrap.app.ApplicationModelSerializer;
 import io.quarkus.bootstrap.app.CuratedApplication;
 import io.quarkus.bootstrap.devmode.DependenciesFilter;
 import io.quarkus.bootstrap.model.ApplicationModel;
-import io.quarkus.bootstrap.resolver.AppModelResolverException;
-import io.quarkus.bootstrap.util.BootstrapUtils;
 import io.quarkus.bootstrap.utils.BuildToolHelper;
 import io.quarkus.bootstrap.workspace.ArtifactSources;
 import io.quarkus.bootstrap.workspace.SourceDir;
@@ -37,14 +37,18 @@ public class IDEDevModeMain implements BiConsumer<CuratedApplication, Map<String
         Path appClasses = (Path) stringObjectMap.get("app-classes");
         DevModeContext devModeContext = new DevModeContext();
         devModeContext.setArgs((String[]) stringObjectMap.get("args"));
+        Properties buildSystemProperties = curatedApplication.getQuarkusBootstrap().getBuildSystemProperties();
+        for (String key : buildSystemProperties.stringPropertyNames()) {
+            devModeContext.getBuildSystemProperties().put(key, buildSystemProperties.getProperty(key));
+        }
 
         ApplicationModel appModel = null;
         try {
             if (BuildToolHelper.isMavenProject(appClasses)) {
                 appModel = curatedApplication.getApplicationModel();
             } else {
-                appModel = BootstrapUtils
-                        .deserializeQuarkusModel((Path) stringObjectMap.get(BootstrapConstants.SERIALIZED_APP_MODEL));
+                appModel = ApplicationModelSerializer
+                        .deserialize((Path) stringObjectMap.get(BootstrapConstants.SERIALIZED_APP_MODEL));
             }
 
             if (appModel != null) {
@@ -59,7 +63,7 @@ public class IDEDevModeMain implements BiConsumer<CuratedApplication, Map<String
                     }
                 }
             }
-        } catch (AppModelResolverException e) {
+        } catch (Exception e) {
             log.error("Failed to load workspace, hot reload will not be available", e);
         }
 

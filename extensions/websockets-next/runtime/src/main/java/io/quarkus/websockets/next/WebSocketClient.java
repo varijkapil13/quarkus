@@ -12,12 +12,12 @@ import jakarta.inject.Singleton;
 /**
  * Denotes a WebSocket client endpoint.
  * <p>
- * An endpoint must declare a method annotated with {@link OnTextMessage}, {@link OnBinaryMessage}, {@link OnPongMessage} or
- * {@link OnOpen}. An endpoint may declare a method annotated with {@link OnClose}.
+ * An endpoint must declare a method annotated with {@link OnTextMessage}, {@link OnBinaryMessage}, {@link OnPingMessage},
+ * {@link OnPongMessage} or {@link OnOpen}. An endpoint may declare a method annotated with {@link OnClose}.
  *
  * <h2>Lifecycle and concurrency</h2>
  * Client endpoint implementation class must be a CDI bean. If no scope annotation is defined then {@link Singleton} is used.
- * {@link ApplicationScoped} and {@link Singleton} client endpoints are shared accross all WebSocket client connections.
+ * {@link ApplicationScoped} and {@link Singleton} client endpoints are shared across all WebSocket client connections.
  * Therefore, implementations should be either stateless or thread-safe.
  */
 @Retention(RUNTIME)

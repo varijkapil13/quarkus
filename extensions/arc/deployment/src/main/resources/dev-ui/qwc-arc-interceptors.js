@@ -2,8 +2,10 @@ import { LitElement, html, css} from 'lit';
 import { interceptors } from 'build-time-data';
 import { columnBodyRenderer } from '@vaadin/grid/lit.js';
 import '@vaadin/grid';
+import '@vaadin/grid/vaadin-grid-sort-column.js';
 import '@vaadin/vertical-layout';
 import 'qui-badge';
+import { msg, updateWhenLocaleChanges } from 'localization';
 
 /**
  * This component shows the Arc Interceptors
@@ -11,6 +13,12 @@ import 'qui-badge';
 export class QwcArcInterceptors extends LitElement {
   
     static styles = css`
+        :host {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+        }
+    
         .arctable {
             height: 100%;
             padding-bottom: 10px;
@@ -23,47 +31,81 @@ export class QwcArcInterceptors extends LitElement {
         .annotation {
             color: var(--lumo-contrast-50pct);
         }
+    
+        .filterBar {
+            width: 99%;
+            margin-left: 5px;
+        }
         `;
 
     static properties = {
-        _interceptors: {attribute: false}
+        _interceptors: {attribute: false},
+        _filteredInterceptors: {attribute: false}
     };
   
     constructor() {
         super();
+        updateWhenLocaleChanges(this);
         this._interceptors = interceptors;
+        this._filteredInterceptors = this._interceptors;
     }
   
     render() {
-        if(this._interceptors){
-            return html`
-            <vaadin-grid .items="${this._interceptors}" class="arctable" theme="no-border">
-              <vaadin-grid-column auto-width
-                header="Interceptor Class"
+        if (this._filteredInterceptors) {
+            return html`${this._renderFilterBar()}
+            <vaadin-grid .items="${this._filteredInterceptors}" class="arctable" theme="no-border">
+              <vaadin-grid-sort-column path="interceptorClass.name" auto-width
+                header=${msg('Interceptor Class', { id: 'quarkus-arc-interceptor-class' })}
                 ${columnBodyRenderer(this._classRenderer, [])}
                 resizable>
-              </vaadin-grid-column>
+              </vaadin-grid-sort-column>
 
-              <vaadin-grid-column auto-width
-                header="Priority"
+              <vaadin-grid-sort-column path="priority" auto-width
+                header=${msg('Priority', { id: 'quarkus-arc-priority' })}
                 ${columnBodyRenderer(this._priorityRenderer, [])}
                 resizable>
-              </vaadin-grid-column>
+              </vaadin-grid-sort-column>
 
               <vaadin-grid-column auto-width
-                header="Bindings"
+                header=${msg('Bindings', { id: 'quarkus-arc-bindings' })}
                 ${columnBodyRenderer(this._bindingsRenderer, [])}
                 resizable>
               </vaadin-grid-column>
 
               <vaadin-grid-column auto-width
-                header="Interception Types"
+                header=${msg('Interception Types', { id: 'quarkus-arc-interception-types' })}
                 ${columnBodyRenderer(this._typeRenderer, [])}
                 resizable>
               </vaadin-grid-column>
             </vaadin-grid>
             `;
         }
+    }
+
+    _renderFilterBar(){
+        return html`<vaadin-text-field
+                        placeholder=${msg('Search', { id: 'quarkus-arc-search' })}
+                        class="filterBar"
+                        @value-changed="${(e) => {
+                            const searchTerm = (e.detail.value || '').trim();
+                            const matchesTerm = (value) => {
+                                if (value) {
+                                    return value.toLowerCase().includes(searchTerm.toLowerCase());
+                                }
+                            };
+                            if (searchTerm?.trim()) {
+                                this._filteredInterceptors = this._interceptors.filter(
+                                    ({ interceptorClass, priority }) => {
+                                        return !searchTerm ||
+                                            matchesTerm(interceptorClass?.name) ||
+                                            matchesTerm(priority.toString());
+                                });
+                            } else {
+                                this._filteredInterceptors = this._interceptors;
+                            }
+                        }}">
+                        <vaadin-icon slot="prefix" icon="font-awesome-solid:magnifying-glass"></vaadin-icon>
+                    </vaadin-text-field>`;  
     }
 
     _classRenderer(bean){

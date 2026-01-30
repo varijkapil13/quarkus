@@ -5,15 +5,13 @@ import java.util.function.Supplier;
 import org.jboss.shrinkwrap.api.ShrinkWrap;
 import org.jboss.shrinkwrap.api.asset.StringAsset;
 import org.jboss.shrinkwrap.api.spec.JavaArchive;
-import org.junit.jupiter.api.Disabled;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import io.quarkus.security.test.utils.TestIdentityController;
 import io.quarkus.security.test.utils.TestIdentityProvider;
 import io.quarkus.test.QuarkusUnitTest;
 
-public class SimpleJsonWithReflectionFreeSerializersTest extends SimpleJsonTest {
+public class SimpleJsonWithReflectionFreeSerializersTest extends AbstractSimpleJsonTest {
 
     @RegisterExtension
     static QuarkusUnitTest test = new QuarkusUnitTest()
@@ -28,7 +26,10 @@ public class SimpleJsonWithReflectionFreeSerializersTest extends SimpleJsonTest 
                                     AbstractUnsecuredPet.class, UnsecuredPet.class, SecuredPersonInterface.class, Frog.class,
                                     Pond.class, FrogBodyParts.class, FrogBodyParts.BodyPart.class, ContainerDTO.class,
                                     NestedInterface.class, StateRecord.class, MapWrapper.class, GenericWrapper.class,
-                                    Fruit.class, Price.class)
+                                    Fruit.class, Price.class, DogRecord.class, ItemExtended.class, Book.class, LombokBook.class,
+                                    PrimitiveTypesBean.class, PrimitiveTypesRecord.class, TokenResponse.class,
+                                    ItemJsonValuePublicMethod.class, ItemJsonValuePublicField.class,
+                                    ItemJsonValuePrivateMethod.class, ItemJsonValuePrivateField.class, StringWrapper.class)
                             .addAsResource(new StringAsset("admin-expression=admin\n" +
                                     "user-expression=user\n" +
                                     "birth-date-roles=alice,bob\n" +
@@ -36,11 +37,4 @@ public class SimpleJsonWithReflectionFreeSerializersTest extends SimpleJsonTest 
                                     "application.properties");
                 }
             });
-
-    @Disabled("Doesn't work with the reflection free serializers")
-    @Test
-    @Override
-    public void testSecureFieldOnTypeVariable() {
-        super.testSecureFieldOnTypeVariable();
-    }
 }

@@ -32,6 +32,18 @@
       </dependency>
       <dependency>
           <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-scheduler-dev</artifactId>
+      </dependency>
+      <dependency>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-assistant-deployment-spi</artifactId>
+      </dependency>
+      <dependency>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-security-spi</artifactId>
+      </dependency>
+      <dependency>
+          <groupId>io.quarkus</groupId>
           <artifactId>quarkus-vertx-http-deployment</artifactId>
           <scope>test</scope>
       </dependency>
@@ -47,7 +59,7 @@
       </dependency>
       <dependency>
           <groupId>io.quarkus</groupId>
-          <artifactId>quarkus-junit5-internal</artifactId>
+          <artifactId>quarkus-junit-internal</artifactId>
           <scope>test</scope>
       </dependency>
       <dependency>
@@ -63,6 +75,14 @@
       <dependency>
           <groupId>org.awaitility</groupId>
           <artifactId>awaitility</artifactId>
+          <scope>test</scope>
+      </dependency>
+      <!-- Minimal test dependencies to *-deployment artifacts for consistent build order -->
+      <!-- SimpleSchedulerRunAsUserTest needs Quarkus Security dependency -->
+      <dependency>
+          <groupId>io.quarkus</groupId>
+          <artifactId>quarkus-security-deployment</artifactId>
+          <optional>true</optional>
           <scope>test</scope>
       </dependency>
   </dependencies>
@@ -82,9 +102,6 @@
                                     <version>${project.version}</version>
                                 </path>
                             </annotationProcessorPaths>
-                            <compilerArgs>
-                                <arg>-AlegacyConfigRoot=true</arg>
-                            </compilerArgs>
                         </configuration>
                     </execution>
                 </executions>

@@ -50,9 +50,9 @@ You can set the port by configuring the `quarkus.rabbitmq.devservices.port` prop
 Dev Services for RabbitMQ uses official images available at https://hub.docker.com/_/rabbitmq.
 You can configure the image and version with the `quarkus.rabbitmq.devservices.image-name` property:
 
-[source, properties]
+[source, properties, subs=attributes+]
 ----
-quarkus.rabbitmq.devservices.image-name=rabbitmq:latest
+quarkus.rabbitmq.devservices.image-name={rabbitmq-image}
 ----
 
 == Access the management UI
@@ -137,3 +137,8 @@ Additionally, any additional arguments can be provided to the binding's definiti
 ----
 quarkus.rabbitmq.devservices.bindings.a-binding.arguments.non-std-option=value
 ----
+
+[[configuration-reference-devservices]]
+== Configuration reference
+
+include::{generated-dir}/config/quarkus-messaging-rabbitmq_quarkus.rabbitmq.devservices.adoc[opts=optional, leveloffset=+1]

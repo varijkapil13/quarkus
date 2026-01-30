@@ -20,6 +20,7 @@ import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,14 +63,17 @@ import org.jboss.logging.Logger;
 
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
 import io.quarkus.arc.deployment.BeanArchiveIndexBuildItem;
+import io.quarkus.arc.deployment.BeanContainerBuildItem;
 import io.quarkus.arc.deployment.BuildExclusionsBuildItem;
-import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
+import io.quarkus.arc.deployment.UnremovableBeanBuildItem;
 import io.quarkus.deployment.Capabilities;
 import io.quarkus.deployment.Capability;
 import io.quarkus.deployment.Feature;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
+import io.quarkus.deployment.annotations.Consume;
 import io.quarkus.deployment.annotations.ExecutionTime;
+import io.quarkus.deployment.annotations.Produce;
 import io.quarkus.deployment.annotations.Record;
 import io.quarkus.deployment.builditem.AdditionalIndexedClassesBuildItem;
 import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
@@ -77,6 +81,7 @@ import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.GeneratedResourceBuildItem;
 import io.quarkus.deployment.builditem.HotDeploymentWatchedFileBuildItem;
 import io.quarkus.deployment.builditem.LaunchModeBuildItem;
+import io.quarkus.deployment.builditem.ServiceStartBuildItem;
 import io.quarkus.deployment.builditem.ShutdownContextBuildItem;
 import io.quarkus.deployment.builditem.SystemPropertyBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
@@ -92,8 +97,12 @@ import io.quarkus.runtime.LaunchMode;
 import io.quarkus.runtime.util.ClassPathUtils;
 import io.quarkus.security.Authenticated;
 import io.quarkus.security.PermissionsAllowed;
+import io.quarkus.security.spi.SecurityTransformer;
+import io.quarkus.security.spi.SecurityTransformerBuildItem;
 import io.quarkus.smallrye.openapi.OpenApiFilter;
+import io.quarkus.smallrye.openapi.common.deployment.OpenApiDocumentConfig;
 import io.quarkus.smallrye.openapi.common.deployment.SmallRyeOpenApiConfig;
+import io.quarkus.smallrye.openapi.deployment.filter.AutoAddOpenApiEndpointFilter;
 import io.quarkus.smallrye.openapi.deployment.filter.AutoServerFilter;
 import io.quarkus.smallrye.openapi.deployment.filter.ClassAndMethod;
 import io.quarkus.smallrye.openapi.deployment.filter.DefaultInfoFilter;
@@ -102,10 +111,10 @@ import io.quarkus.smallrye.openapi.deployment.filter.SecurityConfigFilter;
 import io.quarkus.smallrye.openapi.deployment.spi.AddToOpenAPIDefinitionBuildItem;
 import io.quarkus.smallrye.openapi.deployment.spi.IgnoreStaticDocumentBuildItem;
 import io.quarkus.smallrye.openapi.deployment.spi.OpenApiDocumentBuildItem;
+import io.quarkus.smallrye.openapi.runtime.OpenApiConfigHelper;
 import io.quarkus.smallrye.openapi.runtime.OpenApiConstants;
 import io.quarkus.smallrye.openapi.runtime.OpenApiDocumentService;
 import io.quarkus.smallrye.openapi.runtime.OpenApiRecorder;
-import io.quarkus.smallrye.openapi.runtime.OpenApiRuntimeConfig;
 import io.quarkus.smallrye.openapi.runtime.filter.AutoBasicSecurityFilter;
 import io.quarkus.smallrye.openapi.runtime.filter.AutoBearerTokenSecurityFilter;
 import io.quarkus.smallrye.openapi.runtime.filter.AutoSecurityFilter;
@@ -118,8 +127,11 @@ import io.quarkus.vertx.http.deployment.SecurityInformationBuildItem;
 import io.quarkus.vertx.http.deployment.devmode.NotFoundPageDisplayableEndpointBuildItem;
 import io.quarkus.vertx.http.deployment.spi.RouteBuildItem;
 import io.quarkus.vertx.http.runtime.management.ManagementInterfaceBuildTimeConfig;
+import io.quarkus.vertx.http.runtime.security.SecurityHandlerPriorities;
+import io.quarkus.vertx.http.security.AuthorizationPolicy;
 import io.smallrye.openapi.api.OpenApiConfig;
 import io.smallrye.openapi.api.OpenApiDocument;
+import io.smallrye.openapi.api.OperationHandler;
 import io.smallrye.openapi.api.SmallRyeOpenAPI;
 import io.smallrye.openapi.api.constants.SecurityConstants;
 import io.smallrye.openapi.api.util.MergeUtil;
@@ -160,6 +172,13 @@ public class SmallRyeOpenApiProcessor {
 
     private static final String MANAGEMENT_ENABLED = "quarkus.smallrye-openapi.management.enabled";
 
+    private static final DotName NAME_OPEN_API_FILTER = DotName.createSimple(OpenApiFilter.class);
+
+    @BuildStep
+    FeatureBuildItem feature() {
+        return new FeatureBuildItem(Feature.SMALLRYE_OPENAPI);
+    }
+
     @BuildStep
     void contributeClassesToIndex(BuildProducer<AdditionalIndexedClassesBuildItem> additionalIndexedClasses) {
         // contribute additional JDK classes to the index, because SmallRye OpenAPI will check if some
@@ -182,15 +201,18 @@ public class SmallRyeOpenApiProcessor {
             SmallRyeOpenApiConfig openApiConfig,
             LaunchModeBuildItem launchMode,
             OutputTargetBuildItem outputTargetBuildItem) {
-        // Add any additional directories if configured
-        if (launchMode.getLaunchMode().isDevOrTest() && openApiConfig.additionalDocsDirectory.isPresent()) {
-            List<Path> additionalStaticDocuments = openApiConfig.additionalDocsDirectory.get();
-            for (Path path : additionalStaticDocuments) {
-                // Scan all yaml and json files
-                List<String> filesInDir = getResourceFiles(path, outputTargetBuildItem.getOutputDirectory());
-                for (String possibleFile : filesInDir) {
-                    watchedFiles.produce(new HotDeploymentWatchedFileBuildItem(possibleFile));
-                }
+        // Add any additional directories if configured for each document
+        if (launchMode.getLaunchMode().isDevOrTest()) {
+            for (OpenApiDocumentConfig documentConfig : openApiConfig.documents().values()) {
+                documentConfig.additionalDocsDirectory().ifPresent(additionalStaticDocuments -> {
+                    for (Path path : additionalStaticDocuments) {
+                        // Scan all yaml and json files
+                        List<String> filesInDir = getResourceFiles(path, outputTargetBuildItem.getOutputDirectory());
+                        for (String possibleFile : filesInDir) {
+                            watchedFiles.produce(new HotDeploymentWatchedFileBuildItem(possibleFile));
+                        }
+                    }
+                });
             }
         }
 
@@ -202,25 +224,36 @@ public class SmallRyeOpenApiProcessor {
 
     @BuildStep
     @Record(ExecutionTime.RUNTIME_INIT)
-    void registerAutoSecurityFilter(BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
-            SmallRyeOpenApiConfig openApiConfig,
+    @Consume(BeanContainerBuildItem.class)
+    void prepareDocuments(BuildProducer<ReflectiveClassBuildItem> reflectiveClass,
             OpenApiFilteredIndexViewBuildItem apiFilteredIndexViewBuildItem,
             List<SecurityInformationBuildItem> securityInformationBuildItems,
-            OpenApiRecorder recorder) {
-        AutoSecurityFilter autoSecurityFilter = null;
+            OpenApiRecorder recorder,
+            SmallRyeOpenApiConfig openApiConfig, LaunchModeBuildItem launch,
+            Optional<SecurityTransformerBuildItem> securityTransformerBuildItem) {
+        Config config = ConfigProvider.getConfig();
 
-        if (openApiConfig.autoAddSecurity) {
-            autoSecurityFilter = getAutoSecurityFilter(securityInformationBuildItems, openApiConfig)
-                    .filter(securityFilter -> autoSecurityRuntimeEnabled(securityFilter,
-                            () -> hasAutoEndpointSecurity(apiFilteredIndexViewBuildItem, openApiConfig)))
-                    .orElse(null);
-        }
+        openApiConfig.documents().forEach((documentName, documentConfig) -> {
 
-        syntheticBeans.produce(SyntheticBeanBuildItem.configure(OASFilter.class).setRuntimeInit()
-                .supplier(recorder.autoSecurityFilterSupplier(autoSecurityFilter)).done());
+            List<String> userDefinedRuntimeFilters = getUserDefinedRuntimeFilters(config,
+                    apiFilteredIndexViewBuildItem.getIndex(), documentName);
+
+            AutoSecurityFilter autoSecurityFilter = null;
+            if (securityConfig(launch, documentConfig::autoAddSecurity)) {
+                autoSecurityFilter = getAutoSecurityFilter(securityInformationBuildItems, documentConfig)
+                        .filter(securityFilter -> autoSecurityRuntimeEnabled(securityFilter,
+                                () -> hasAutoEndpointSecurity(apiFilteredIndexViewBuildItem, securityTransformerBuildItem)))
+                        .orElse(null);
+            }
+
+            recorder.prepareDocument(autoSecurityFilter, userDefinedRuntimeFilters, documentName);
+
+            reflectiveClass.produce(ReflectiveClassBuildItem.builder(userDefinedRuntimeFilters.toArray(new String[] {}))
+                    .reason(getClass().getName()).build());
+        });
     }
 
-    static boolean autoSecurityRuntimeEnabled(AutoSecurityFilter autoSecurityFilter,
+    private boolean autoSecurityRuntimeEnabled(AutoSecurityFilter autoSecurityFilter,
             Supplier<Boolean> autoRolesAllowedFilterSource) {
         // When the filter is not runtime required, add the security only if there are secured endpoints
         return autoSecurityFilter.runtimeRequired() || autoRolesAllowedFilterSource.get();
@@ -228,21 +261,91 @@ public class SmallRyeOpenApiProcessor {
 
     @BuildStep
     @Record(ExecutionTime.STATIC_INIT)
-    void registerAnnotatedUserDefinedRuntimeFilters(BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
+    void registerAnnotatedUserDefinedRuntimeFilters(
             BuildProducer<ReflectiveClassBuildItem> reflectiveClass,
-            OpenApiFilteredIndexViewBuildItem apiFilteredIndexViewBuildItem,
+            BuildProducer<UnremovableBeanBuildItem> unremovableBeans,
+            OpenApiFilteredIndexViewBuildItem openApiFilteredIndexViewBuildItem,
             OpenApiRecorder recorder) {
+
         Config config = ConfigProvider.getConfig();
+        IndexView index = openApiFilteredIndexViewBuildItem.getIndex();
+        Collection<AnnotationInstance> annotations = index.getAnnotations(NAME_OPEN_API_FILTER);
+        Set<String> userDefinedRuntimeFilters = new LinkedHashSet<>();
 
-        List<String> userDefinedRuntimeFilters = getUserDefinedRuntimeFilters(config,
-                apiFilteredIndexViewBuildItem.getIndex());
+        for (AnnotationInstance annotation : annotations) {
+            List<String> documentNames = extractDocumentNames(index, annotation);
 
-        syntheticBeans.produce(SyntheticBeanBuildItem.configure(OpenApiRecorder.UserDefinedRuntimeFilters.class)
-                .supplier(recorder.createUserDefinedRuntimeFilters(userDefinedRuntimeFilters))
-                .done());
+            for (String documentName : documentNames) {
+                Config wrappedConfig = OpenApiConfigHelper.wrap(config, documentName);
+                userDefinedRuntimeFilters.addAll(getUserDefinedRuntimeFilters(wrappedConfig, index, documentName));
+            }
+        }
 
-        reflectiveClass.produce(ReflectiveClassBuildItem.builder(userDefinedRuntimeFilters.toArray(new String[] {}))
+        String[] runtimeFilterClassNames = userDefinedRuntimeFilters.toArray(new String[] {});
+
+        reflectiveClass.produce(ReflectiveClassBuildItem.builder(runtimeFilterClassNames)
                 .reason(getClass().getName()).build());
+
+        // Make sure the filter beans are kept so they may be loaded programmatically at runtime
+        unremovableBeans.produce(UnremovableBeanBuildItem.beanClassNames(runtimeFilterClassNames));
+    }
+
+    @BuildStep
+    @Produce(ServiceStartBuildItem.class)
+    void validateOpenApiFilterDocumentNames(SmallRyeOpenApiConfig config,
+            OpenApiFilteredIndexViewBuildItem openApiFilteredIndexViewBuildItem) {
+        IndexView index = openApiFilteredIndexViewBuildItem.getIndex();
+        Collection<AnnotationInstance> annotations = index.getAnnotations(NAME_OPEN_API_FILTER);
+
+        Map<DotName, Set<String>> problematicDocumentNames = new HashMap<>();
+        for (AnnotationInstance annotation : annotations) {
+            List<String> documentNames = extractDocumentNames(index, annotation);
+
+            for (String documentName : documentNames) {
+                if (documentName.equals(OpenApiFilter.DEFAULT_DOCUMENT_NAME)) {
+                    continue;
+                }
+                if (documentName.equals(OpenApiFilter.FILTER_RUN_FOR_ANY_DOCUMENT)) {
+                    continue;
+                }
+
+                if (config.documents().containsKey(documentName)) {
+                    continue;
+                }
+
+                problematicDocumentNames.computeIfAbsent(annotation.target().asClass().name(), ignored -> new LinkedHashSet<>())
+                        .add(documentName);
+            }
+        }
+
+        if (!problematicDocumentNames.isEmpty()) {
+            Set<String> validDocumentNamesValues = new HashSet<>(config.documents().keySet());
+            validDocumentNamesValues.add(OpenApiFilter.FILTER_RUN_FOR_ANY_DOCUMENT);
+
+            String message = """
+                    Following instances of the OpenAPIFilter annotation are invalid because of a misconfigured documentNames value.
+                    Valid values are: %s
+                    """
+                    .formatted(validDocumentNamesValues);
+            message += problematicDocumentNames.entrySet().stream()
+                    .map(entry -> String.format("@OpenAPIFilter '%s' references unknown document names: %s",
+                            entry.getKey(),
+                            entry.getValue()))
+                    .collect(Collectors.joining("; "));
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private List<String> extractDocumentNames(IndexView index, AnnotationInstance openApiFilterAnnotation) {
+
+        AnnotationValue annotationValue = openApiFilterAnnotation.valueWithDefault(index, "documentNames");
+
+        List<String> documentNames = new ArrayList<>();
+        for (AnnotationValue value : annotationValue.asArrayList()) {
+            documentNames.add(value.asString());
+        }
+
+        return documentNames;
     }
 
     @BuildStep
@@ -253,11 +356,10 @@ public class SmallRyeOpenApiProcessor {
             BuildProducer<SystemPropertyBuildItem> systemProperties,
             OpenApiRecorder recorder,
             NonApplicationRootPathBuildItem nonApplicationRootPathBuildItem,
-            OpenApiRuntimeConfig openApiRuntimeConfig,
             ShutdownContextBuildItem shutdownContext,
             SmallRyeOpenApiConfig openApiConfig,
             List<FilterBuildItem> filterBuildItems,
-            ManagementInterfaceBuildTimeConfig managementInterfaceBuildTimeConfig) {
+            ManagementInterfaceBuildTimeConfig managementBuildTimeConfig) {
         /*
          * <em>Ugly Hack</em>
          * In dev mode, we pass a classloader to load the up to date OpenAPI document.
@@ -273,80 +375,114 @@ public class SmallRyeOpenApiProcessor {
             recorder.setupClDevMode(shutdownContext);
         }
 
-        Handler<RoutingContext> handler = recorder.handler(openApiRuntimeConfig);
-
         Consumer<Route> corsFilter = null;
         // Add CORS filter if the path is not attached to main root
         // as 'http-vertx' only adds CORS filter to http route path
         if (!nonApplicationRootPathBuildItem.isAttachedToMainRouter()) {
             for (FilterBuildItem filterBuildItem : filterBuildItems) {
-                if (filterBuildItem.getPriority() == FilterBuildItem.CORS) {
+                if (filterBuildItem.getPriority() == SecurityHandlerPriorities.CORS) {
                     corsFilter = recorder.corsFilter(filterBuildItem.toFilter());
                     break;
                 }
             }
         }
 
-        routes.produce(RouteBuildItem.newManagementRoute(openApiConfig.path, MANAGEMENT_ENABLED)
-                .withRouteCustomizer(corsFilter)
-                .withRoutePathConfigKey("quarkus.smallrye-openapi.path")
-                .withRequestHandler(handler)
-                .displayOnNotFoundPage("Open API Schema document")
-                .asBlockingRoute()
-                .build());
+        // Register routes for each configured OpenAPI document
+        for (Map.Entry<String, OpenApiDocumentConfig> entry : openApiConfig.documents().entrySet()) {
+            String documentName = entry.getKey();
+            OpenApiDocumentConfig documentConfig = entry.getValue();
 
-        routes.produce(
-                RouteBuildItem.newManagementRoute(openApiConfig.path + ".json", MANAGEMENT_ENABLED)
-                        .withRouteCustomizer(corsFilter)
-                        .withRequestHandler(handler)
-                        .build());
+            Handler<RoutingContext> handler = recorder.handler(documentName, openApiConfig.documents()
+                    .get(documentName)
+                    .alwaysRunFilter());
 
-        routes.produce(
-                RouteBuildItem.newManagementRoute(openApiConfig.path + ".yaml", MANAGEMENT_ENABLED)
-                        .withRouteCustomizer(corsFilter)
-                        .withRequestHandler(handler)
-                        .build());
+            String managementEnabledKey = MANAGEMENT_ENABLED;
 
-        routes.produce(
-                RouteBuildItem.newManagementRoute(openApiConfig.path + ".yml", MANAGEMENT_ENABLED)
-                        .withRouteCustomizer(corsFilter)
-                        .withRequestHandler(handler)
-                        .build());
+            boolean isDefaultDocument = SmallRyeOpenApiConfig.DEFAULT_DOCUMENT_NAME.equals(documentName);
+            String displayName = isDefaultDocument
+                    ? "OpenAPI Schema document"
+                    : "OpenAPI Schema document: " + documentName;
+
+            routes.produce(RouteBuildItem.newManagementRoute(documentConfig.path(), managementEnabledKey)
+                    .withRoutePathConfigKey(
+                            isDefaultDocument ? "quarkus.smallrye-openapi.path"
+                                    : "quarkus.smallrye-openapi.%s.path".formatted(documentName))
+                    .withRouteCustomizer(corsFilter)
+                    .withRequestHandler(handler)
+                    .displayOnNotFoundPage(displayName)
+                    .asBlockingRoute()
+                    .build());
+
+            routes.produce(
+                    RouteBuildItem.newManagementRoute(documentConfig.path() + ".json", managementEnabledKey)
+                            .withRouteCustomizer(corsFilter)
+                            .withRequestHandler(handler)
+                            .build());
+
+            routes.produce(
+                    RouteBuildItem.newManagementRoute(documentConfig.path() + ".yaml", managementEnabledKey)
+                            .withRouteCustomizer(corsFilter)
+                            .withRequestHandler(handler)
+                            .build());
+
+            routes.produce(
+                    RouteBuildItem.newManagementRoute(documentConfig.path() + ".yml", managementEnabledKey)
+                            .withRouteCustomizer(corsFilter)
+                            .withRequestHandler(handler)
+                            .build());
+
+        }
 
         // If management is enabled and swagger-ui is part of management, we need to add CORS so that swagger can hit the endpoint
-        if (isManagement(managementInterfaceBuildTimeConfig, openApiConfig, launch)) {
+        if (isManagement(managementBuildTimeConfig, openApiConfig, launch)) {
             Config c = ConfigProvider.getConfig();
 
-            // quarkus.http.cors=true
+            // quarkus.http.cors.enabled=true
             // quarkus.http.cors.origins
-            Optional<Boolean> maybeCors = c.getOptionalValue("quarkus.http.cors", Boolean.class);
-            if (!maybeCors.isPresent() || !maybeCors.get().booleanValue()) {
-                // We need to set quarkus.http.cors=true
-                systemProperties.produce(new SystemPropertyBuildItem("quarkus.http.cors", "true"));
+            Optional<Boolean> maybeCors = c.getOptionalValue("quarkus.http.cors.enabled", Boolean.class);
+            if (maybeCors.isEmpty() || !maybeCors.get()) {
+                // We need to set quarkus.http.cors.enabled=true
+                systemProperties.produce(new SystemPropertyBuildItem("quarkus.http.cors.enabled", "true"));
             }
 
             String managementUrl = getManagementRoot(launch, nonApplicationRootPathBuildItem, openApiConfig,
-                    managementInterfaceBuildTimeConfig);
+                    managementBuildTimeConfig);
 
-            List<String> origins = c.getOptionalValues("quarkus.http.cors.origins", String.class).orElse(new ArrayList<>());
+            List<String> origins = c.getOptionalValues("quarkus.http.cors.origins", String.class)
+                    .orElse(new ArrayList<>());
             if (!origins.contains(managementUrl)) {
                 // We need to set quarkus.http.cors.origins
                 origins.add(managementUrl);
                 String originConfigValue = String.join(",", origins);
                 systemProperties.produce(new SystemPropertyBuildItem("quarkus.http.cors.origins", originConfigValue));
             }
+        }
+    }
 
+    private boolean securityConfig(
+            LaunchModeBuildItem launchMode,
+            Supplier<Boolean> securitySetting) {
+
+        if (launchMode.getLaunchMode().equals(LaunchMode.DEVELOPMENT)) {
+            Config config = ConfigProvider.getConfig();
+            Optional<Boolean> authEnabled = config.getOptionalValue("quarkus.security.auth.enabled-in-dev-mode", Boolean.class);
+            if (authEnabled.isPresent() && authEnabled.get()) {
+                return securitySetting.get();
+            }
+            return false;
+        } else {
+            return securitySetting.get();
         }
     }
 
     private String getManagementRoot(LaunchModeBuildItem launch,
             NonApplicationRootPathBuildItem nonApplicationRootPathBuildItem,
-            SmallRyeOpenApiConfig openApiConfig,
-            ManagementInterfaceBuildTimeConfig managementInterfaceBuildTimeConfig) {
+            SmallRyeOpenApiConfig documentConfig,
+            ManagementInterfaceBuildTimeConfig managementBuildTimeConfig) {
         String managementRoot = nonApplicationRootPathBuildItem.resolveManagementPath("/",
-                managementInterfaceBuildTimeConfig, launch, openApiConfig.managementEnabled);
+                managementBuildTimeConfig, launch, documentConfig.managementEnabled());
 
-        return managementRoot.split(managementInterfaceBuildTimeConfig.rootPath)[0];
+        return managementRoot.split(managementBuildTimeConfig.rootPath())[0];
 
     }
 
@@ -365,7 +501,6 @@ public class SmallRyeOpenApiProcessor {
         CompositeIndex compositeIndex = CompositeIndex.create(
                 combinedIndexBuildItem.getIndex(),
                 beanArchiveIndexBuildItem.getIndex());
-
         OpenApiConfig config = OpenApiConfig.fromConfig(ConfigProvider.getConfig());
         Set<DotName> buildTimeClassExclusions = buildExclusionsBuildItem.getExcludedDeclaringClasses()
                 .stream()
@@ -387,187 +522,218 @@ public class SmallRyeOpenApiProcessor {
     }
 
     @BuildStep
+    void addAutoOpenApiEndpointFilter(BuildProducer<AddToOpenAPIDefinitionBuildItem> addToOpenAPIDefinitionProducer,
+            SmallRyeOpenApiConfig config) {
+
+        config.documents().forEach((documentName, documentConfig) -> {
+            if (documentConfig.autoAddOpenApiEndpoint()) {
+                addToOpenAPIDefinitionProducer
+                        .produce(new AddToOpenAPIDefinitionBuildItem(
+                                new AutoAddOpenApiEndpointFilter(documentConfig.path()), documentName));
+            }
+        });
+    }
+
+    @BuildStep
     void addAutoFilters(BuildProducer<AddToOpenAPIDefinitionBuildItem> addToOpenAPIDefinitionProducer,
             List<SecurityInformationBuildItem> securityInformationBuildItems,
             OpenApiFilteredIndexViewBuildItem apiFilteredIndexViewBuildItem,
             SmallRyeOpenApiConfig config,
             LaunchModeBuildItem launchModeBuildItem,
-            ManagementInterfaceBuildTimeConfig managementInterfaceBuildTimeConfig) {
+            ManagementInterfaceBuildTimeConfig managementBuildTimeConfig,
+            Optional<SecurityTransformerBuildItem> securityTransformerBuildItem) {
 
-        // Add a security scheme from config
-        if (config.securityScheme.isPresent()) {
-            addToOpenAPIDefinitionProducer
-                    .produce(new AddToOpenAPIDefinitionBuildItem(
-                            new SecurityConfigFilter(config)));
-        } else if (config.autoAddSecurity) {
-            getAutoSecurityFilter(securityInformationBuildItems, config)
-                    .map(AddToOpenAPIDefinitionBuildItem::new)
-                    .ifPresent(addToOpenAPIDefinitionProducer::produce);
-        }
+        config.documents().forEach((documentName, documentConfig) -> {
 
-        // Add operation filter to add tags/descriptions/security requirements
-        OASFilter operationFilter = getOperationFilter(apiFilteredIndexViewBuildItem, config);
-
-        if (operationFilter != null) {
-            addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(operationFilter));
-        }
-
-        // Add Auto Server based on the current server details
-        OASFilter autoServerFilter = getAutoServerFilter(config, false, "Auto generated value");
-        if (autoServerFilter != null) {
-            addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(autoServerFilter));
-        } else if (isManagement(managementInterfaceBuildTimeConfig, config, launchModeBuildItem)) { // Add server if management is enabled
-            OASFilter serverFilter = getAutoServerFilter(config, true, "Auto-added by management interface");
-            if (serverFilter != null) {
-                addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(serverFilter));
+            // Add a security scheme from config
+            if (documentConfig.securityScheme().isPresent()) {
+                addToOpenAPIDefinitionProducer
+                        .produce(new AddToOpenAPIDefinitionBuildItem(
+                                new SecurityConfigFilter(documentConfig), documentName));
+            } else if (securityConfig(launchModeBuildItem, documentConfig::autoAddSecurity)) {
+                getAutoSecurityFilter(securityInformationBuildItems, documentConfig)
+                        .map(filter -> new AddToOpenAPIDefinitionBuildItem(filter, documentName))
+                        .ifPresent(addToOpenAPIDefinitionProducer::produce);
             }
-        }
+
+            // Add operation filter to add tags/descriptions/security requirements
+            OASFilter operationFilter = getOperationFilter(apiFilteredIndexViewBuildItem, launchModeBuildItem,
+                    securityTransformerBuildItem, documentConfig);
+
+            if (operationFilter != null) {
+                addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(operationFilter, documentName));
+            }
+
+            // Add Auto Server based on the current server details
+            OASFilter autoServerFilter = getAutoServerFilter(documentConfig, false, "Auto generated value");
+            if (autoServerFilter != null) {
+                addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(autoServerFilter, documentName));
+            } else if (isManagement(managementBuildTimeConfig, config, launchModeBuildItem)) { // Add server if management is enabled
+                OASFilter serverFilter = getAutoServerFilter(documentConfig, true, "Auto-added by management interface");
+                if (serverFilter != null) {
+                    addToOpenAPIDefinitionProducer.produce(new AddToOpenAPIDefinitionBuildItem(serverFilter, documentName));
+                }
+            }
+
+        });
     }
 
-    private List<String> getUserDefinedBuildtimeFilters(IndexView index) {
-        return getUserDefinedFilters(index, OpenApiFilter.RunStage.BUILD);
+    private List<String> getUserDefinedBuildTimeFilters(IndexView index, String documentName) {
+        return getUserDefinedFilters(index, OpenApiFilter.RunStage.BUILD, documentName);
     }
 
-    private List<String> getUserDefinedRuntimeFilters(Config config, IndexView index) {
-        List<String> userDefinedFilters = getUserDefinedFilters(index, OpenApiFilter.RunStage.RUN);
+    private List<String> getUserDefinedRuntimeFilters(Config config, IndexView index, String documentName) {
+        List<String> userDefinedFilters = getUserDefinedFilters(index, OpenApiFilter.RunStage.RUN, documentName);
         // Also add the MP way
         config.getOptionalValue(OASConfig.FILTER, String.class).ifPresent(userDefinedFilters::add);
         return userDefinedFilters;
     }
 
-    private List<String> getUserDefinedFilters(IndexView index, OpenApiFilter.RunStage stage) {
+    private List<String> getUserDefinedFilters(IndexView index, OpenApiFilter.RunStage stage, String documentName) {
         EnumSet<OpenApiFilter.RunStage> stages = EnumSet.of(OpenApiFilter.RunStage.BOTH, stage);
         Comparator<Object> comparator = Comparator
                 .comparing(x -> ((AnnotationInstance) x).valueWithDefault(index, "priority").asInt())
                 .reversed();
+
         return index
                 .getAnnotations(OpenApiFilter.class)
                 .stream()
-                .filter(ai -> stages.contains(OpenApiFilter.RunStage.valueOf(ai.value().asEnum())))
+                .filter(ai -> stages.contains(OpenApiFilter.RunStage.valueOf(ai.valueWithDefault(index).asEnum())))
+                .filter(ai -> {
+                    List<String> documentNames = extractDocumentNames(index, ai);
+                    for (String dn : documentNames) {
+                        if (dn.equals(OpenApiFilter.FILTER_RUN_FOR_ANY_DOCUMENT)) {
+                            return true;
+                        }
+                        if (dn.equals(documentName)) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                })
                 .sorted(comparator)
                 .map(ai -> ai.target().asClass())
                 .filter(c -> c.interfaceNames().contains(DotName.createSimple(OASFilter.class.getName())))
                 .map(c -> c.name().toString())
-                .collect(Collectors.toCollection(ArrayList::new));
+                .collect(Collectors.toList());
     }
 
-    private boolean isManagement(ManagementInterfaceBuildTimeConfig managementInterfaceBuildTimeConfig,
+    private boolean isManagement(ManagementInterfaceBuildTimeConfig managementBuildTimeConfig,
             SmallRyeOpenApiConfig smallRyeOpenApiConfig,
             LaunchModeBuildItem launchModeBuildItem) {
-        return managementInterfaceBuildTimeConfig.enabled && smallRyeOpenApiConfig.managementEnabled
+        return managementBuildTimeConfig.enabled() && smallRyeOpenApiConfig.managementEnabled()
                 && launchModeBuildItem.getLaunchMode().equals(LaunchMode.DEVELOPMENT);
     }
 
     private Optional<AutoSecurityFilter> getAutoSecurityFilter(List<SecurityInformationBuildItem> securityInformationBuildItems,
-            SmallRyeOpenApiConfig config) {
+            OpenApiDocumentConfig documentConfig) {
 
-        if (config.securityScheme.isPresent()) {
+        if (documentConfig.securityScheme().isPresent()) {
             return Optional.empty();
         }
 
         // Auto add a security from security extension(s)
-        return Optional.ofNullable(securityInformationBuildItems)
-                .map(Collection::stream)
-                .orElseGet(Stream::empty)
+        return Optional.ofNullable(securityInformationBuildItems).stream().flatMap(Collection::stream)
                 .map(securityInfo -> {
-                    switch (securityInfo.getSecurityModel()) {
-                        case jwt:
-                            return new AutoBearerTokenSecurityFilter(
-                                    config.securitySchemeName,
-                                    config.securitySchemeDescription,
-                                    config.getValidSecuritySchemeExtentions(),
-                                    config.jwtSecuritySchemeValue,
-                                    config.jwtBearerFormat);
-                        case oauth2:
-                            return new AutoBearerTokenSecurityFilter(
-                                    config.securitySchemeName,
-                                    config.securitySchemeDescription,
-                                    config.getValidSecuritySchemeExtentions(),
-                                    config.oauth2SecuritySchemeValue,
-                                    config.oauth2BearerFormat);
-                        case basic:
-                            return new AutoBasicSecurityFilter(
-                                    config.securitySchemeName,
-                                    config.securitySchemeDescription,
-                                    config.getValidSecuritySchemeExtentions(),
-                                    config.basicSecuritySchemeValue);
-                        case oidc:
+                    return switch (securityInfo.getSecurityModel()) {
+                        case jwt -> new AutoBearerTokenSecurityFilter(
+                                documentConfig.securitySchemeName(),
+                                documentConfig.securitySchemeDescription(),
+                                documentConfig.getValidSecuritySchemeExtensions(),
+                                documentConfig.jwtSecuritySchemeValue(),
+                                documentConfig.jwtBearerFormat());
+                        case oauth2 -> new AutoBearerTokenSecurityFilter(
+                                documentConfig.securitySchemeName(),
+                                documentConfig.securitySchemeDescription(),
+                                documentConfig.getValidSecuritySchemeExtensions(),
+                                documentConfig.oauth2SecuritySchemeValue(),
+                                documentConfig.oauth2BearerFormat());
+                        case basic -> new AutoBasicSecurityFilter(
+                                documentConfig.securitySchemeName(),
+                                documentConfig.securitySchemeDescription(),
+                                documentConfig.getValidSecuritySchemeExtensions(),
+                                documentConfig.basicSecuritySchemeValue());
+                        case oidc ->
                             // This needs to be a filter in runtime as the config we use to autoconfigure is in runtime
-                            return securityInfo.getOpenIDConnectInformation()
+                            securityInfo.getOpenIDConnectInformation()
                                     .map(info -> {
                                         AutoUrl openIdConnectUrl = new AutoUrl(
-                                                config.oidcOpenIdConnectUrl.orElse(null),
+                                                documentConfig.oidcOpenIdConnectUrl().orElse(null),
                                                 info.getUrlConfigKey(),
                                                 "/.well-known/openid-configuration");
 
                                         return new OpenIDConnectSecurityFilter(
-                                                config.securitySchemeName,
-                                                config.securitySchemeDescription,
-                                                config.getValidSecuritySchemeExtentions(),
+                                                documentConfig.securitySchemeName(),
+                                                documentConfig.securitySchemeDescription(),
+                                                documentConfig.getValidSecuritySchemeExtensions(),
                                                 openIdConnectUrl);
                                     })
                                     .orElse(null);
-                        default:
-                            return null;
-                    }
+                        default -> null;
+                    };
                 })
                 .filter(Objects::nonNull)
                 .findFirst();
     }
 
-    private boolean hasAutoEndpointSecurity(
-            OpenApiFilteredIndexViewBuildItem indexViewBuildItem,
-            SmallRyeOpenApiConfig config) {
+    private boolean hasAutoEndpointSecurity(OpenApiFilteredIndexViewBuildItem apiFilteredIndexViewBuildItem,
+            Optional<SecurityTransformerBuildItem> securityTransformerBuildItem) {
 
-        if (config.autoAddSecurityRequirement) {
-            Map<String, List<String>> rolesAllowedMethods = Collections.emptyMap();
-            List<String> authenticatedMethods = Collections.emptyList();
+        var securityTransformer = createSecurityTransformer(apiFilteredIndexViewBuildItem, securityTransformerBuildItem);
+        Map<String, List<String>> authorizedMethods = getAuthorizedMethods(securityTransformer);
+        List<String> authenticatedMethods = getAuthenticatedMethodReferences(securityTransformer);
 
-            rolesAllowedMethods = getRolesAllowedMethodReferences(indexViewBuildItem);
-
-            for (String methodRef : getPermissionsAllowedMethodReferences(indexViewBuildItem)) {
-                rolesAllowedMethods.putIfAbsent(methodRef, List.of());
-            }
-
-            authenticatedMethods = getAuthenticatedMethodReferences(indexViewBuildItem);
-
-            return !rolesAllowedMethods.isEmpty() || !authenticatedMethods.isEmpty();
-        }
-
-        return false;
+        return !authorizedMethods.isEmpty() || !authenticatedMethods.isEmpty();
     }
 
     private OASFilter getOperationFilter(OpenApiFilteredIndexViewBuildItem indexViewBuildItem,
-            SmallRyeOpenApiConfig config) {
+            LaunchModeBuildItem launchMode,
+            Optional<SecurityTransformerBuildItem> securityTransformerBuildItem,
+            OpenApiDocumentConfig documentConfig) {
 
         Map<String, ClassAndMethod> classNamesMethods = Collections.emptyMap();
-        Map<String, List<String>> rolesAllowedMethods = Collections.emptyMap();
+        Map<String, List<String>> authorizedMethods = Collections.emptyMap();
         List<String> authenticatedMethods = Collections.emptyList();
 
-        if (config.autoAddTags || config.autoAddOperationSummary) {
+        if (documentConfig.autoAddTags() || documentConfig.autoAddOperationSummary()) {
             classNamesMethods = getClassNamesMethodReferences(indexViewBuildItem);
         }
 
-        if (config.autoAddSecurityRequirement) {
-            rolesAllowedMethods = getRolesAllowedMethodReferences(indexViewBuildItem);
+        if (securityConfig(launchMode, documentConfig::autoAddSecurityRequirement)) {
+            var securityTransformer = createSecurityTransformer(indexViewBuildItem, securityTransformerBuildItem);
+            authorizedMethods = getAuthorizedMethods(securityTransformer);
 
-            for (String methodRef : getPermissionsAllowedMethodReferences(indexViewBuildItem)) {
-                rolesAllowedMethods.putIfAbsent(methodRef, List.of());
-            }
-
-            authenticatedMethods = getAuthenticatedMethodReferences(indexViewBuildItem);
+            authenticatedMethods = getAuthenticatedMethodReferences(securityTransformer);
         }
 
-        if (!classNamesMethods.isEmpty() || !rolesAllowedMethods.isEmpty() || !authenticatedMethods.isEmpty()) {
-            return new OperationFilter(classNamesMethods, rolesAllowedMethods, authenticatedMethods, config.securitySchemeName,
-                    config.autoAddTags, config.autoAddOperationSummary, isOpenApi_3_1_0_OrGreater(config));
+        if (!classNamesMethods.isEmpty() || !authorizedMethods.isEmpty() || !authenticatedMethods.isEmpty()) {
+            return new OperationFilter(classNamesMethods, authorizedMethods, authenticatedMethods,
+                    documentConfig.securitySchemeName(),
+                    documentConfig.autoAddTags(), documentConfig.autoAddOperationSummary(),
+                    documentConfig.autoAddBadRequestResponse(),
+                    isOpenApi_3_1_0_OrGreater(documentConfig));
         }
 
         return null;
     }
 
-    private OASFilter getAutoServerFilter(SmallRyeOpenApiConfig config, boolean defaultFlag, String description) {
-        if (config.autoAddServer.orElse(defaultFlag)) {
+    private Map<String, List<String>> getAuthorizedMethods(OpenApiSecurityTransformer securityTransformer) {
+        Map<String, List<String>> authorizedMethods = getRolesAllowedMethodReferences(securityTransformer);
+
+        for (String methodRef : getPermissionsAllowedMethodReferences(securityTransformer)) {
+            authorizedMethods.putIfAbsent(methodRef, List.of());
+        }
+
+        for (String methodRef : getAuthorizationPolicyMethodReferences(securityTransformer)) {
+            authorizedMethods.putIfAbsent(methodRef, List.of());
+        }
+        return authorizedMethods;
+    }
+
+    private OASFilter getAutoServerFilter(OpenApiDocumentConfig documentConfig, boolean defaultFlag,
+            String description) {
+        if (documentConfig.autoAddServer().orElse(defaultFlag)) {
             Config c = ConfigProvider.getConfig();
 
             String scheme = "http";
@@ -587,13 +753,12 @@ public class SmallRyeOpenApiProcessor {
         return null;
     }
 
-    private Map<String, List<String>> getRolesAllowedMethodReferences(OpenApiFilteredIndexViewBuildItem indexViewBuildItem) {
-        IndexView index = indexViewBuildItem.getIndex();
+    private Map<String, List<String>> getRolesAllowedMethodReferences(OpenApiSecurityTransformer securityTransformer) {
         return SecurityConstants.ROLES_ALLOWED
                 .stream()
-                .map(index::getAnnotations)
+                .map(securityTransformer::getAnnotations)
                 .flatMap(Collection::stream)
-                .flatMap(t -> getMethods(t, index))
+                .flatMap(t -> getMethods(t, securityTransformer.getIndex()))
                 .collect(Collectors.toMap(
                         e -> createUniqueMethodReference(e.getKey().classInfo(), e.getKey().method()),
                         e -> List.of(e.getValue().value().asStringArray()),
@@ -606,26 +771,31 @@ public class SmallRyeOpenApiProcessor {
                         }));
     }
 
-    private List<String> getPermissionsAllowedMethodReferences(
-            OpenApiFilteredIndexViewBuildItem indexViewBuildItem) {
-
-        FilteredIndexView index = indexViewBuildItem.getIndex();
-
-        return index
+    private List<String> getPermissionsAllowedMethodReferences(OpenApiSecurityTransformer securityTransformer) {
+        return securityTransformer
                 .getAnnotations(DotName.createSimple(PermissionsAllowed.class))
                 .stream()
-                .flatMap(t -> getMethods(t, index))
+                .flatMap(t -> getMethods(t, securityTransformer.getIndex()))
                 .map(e -> createUniqueMethodReference(e.getKey().classInfo(), e.getKey().method()))
                 .distinct()
                 .toList();
     }
 
-    private List<String> getAuthenticatedMethodReferences(OpenApiFilteredIndexViewBuildItem indexViewBuildItem) {
-        IndexView index = indexViewBuildItem.getIndex();
-        return index
+    private List<String> getAuthorizationPolicyMethodReferences(OpenApiSecurityTransformer securityTransformer) {
+        return securityTransformer
+                .getAnnotations(DotName.createSimple(AuthorizationPolicy.class))
+                .stream()
+                .flatMap(t -> getMethods(t, securityTransformer.getIndex()))
+                .map(e -> createUniqueMethodReference(e.getKey().classInfo(), e.getKey().method()))
+                .distinct()
+                .toList();
+    }
+
+    private List<String> getAuthenticatedMethodReferences(OpenApiSecurityTransformer securityTransformer) {
+        return securityTransformer
                 .getAnnotations(DotName.createSimple(Authenticated.class.getName()))
                 .stream()
-                .flatMap(t -> getMethods(t, index))
+                .flatMap(t -> getMethods(t, securityTransformer.getIndex()))
                 .map(e -> createUniqueMethodReference(e.getKey().classInfo(), e.getKey().method()))
                 .distinct()
                 .toList();
@@ -646,7 +816,7 @@ public class SmallRyeOpenApiProcessor {
                     .stream()
                     // drop methods that specify the annotation directly
                     .filter(method -> !method.hasDeclaredAnnotation(annotation.name()))
-                    .filter(method -> isValidOpenAPIMethodForAutoAdd(method))
+                    .filter(SmallRyeOpenApiProcessor::isValidOpenAPIMethodForAutoAdd)
                     .map(method -> {
                         final ClassInfo resourceClass;
 
@@ -784,16 +954,13 @@ public class SmallRyeOpenApiProcessor {
     }
 
     private static List<MethodInfo> getMethods(ClassInfo declaringClass, IndexView index) {
-        List<MethodInfo> methods = new ArrayList<>();
-        methods.addAll(declaringClass.methods());
+        List<MethodInfo> methods = new ArrayList<>(declaringClass.methods());
 
         // Check if the method overrides a method from an interface
         for (Type interfaceType : declaringClass.interfaceTypes()) {
             ClassInfo interfaceClass = index.getClassByName(interfaceType.name());
             if (interfaceClass != null) {
-                for (MethodInfo interfaceMethod : interfaceClass.methods()) {
-                    methods.add(interfaceMethod);
-                }
+                methods.addAll(interfaceClass.methods());
             }
         }
 
@@ -853,14 +1020,19 @@ public class SmallRyeOpenApiProcessor {
         }
     }
 
-    private void handleOperation(Operation operation, ClassInfo classInfo, MethodInfo method) {
+    /**
+     * Callback invoked by the smallrye-open-api annotation scanner for each discovered API
+     * operation. We use this to set a (private) extension in the OpenAPI model which is then
+     * used by the {@link OperationFilter} to match operations with the security and
+     * tag information discovered earlier in the build by this class.
+     */
+    private void addMethodReferenceExtension(Operation operation, ClassInfo classInfo, MethodInfo method) {
         String methodRef = createUniqueMethodReference(classInfo, method);
         operation.addExtension(OperationFilter.EXT_METHOD_REF, methodRef);
     }
 
     @BuildStep
-    public void build(BuildProducer<FeatureBuildItem> feature,
-            BuildProducer<GeneratedResourceBuildItem> resourceBuildItemBuildProducer,
+    public void build(BuildProducer<GeneratedResourceBuildItem> resourceBuildItemBuildProducer,
             BuildProducer<NativeImageResourceBuildItem> nativeImageResources,
             BuildProducer<OpenApiDocumentBuildItem> openApiDocumentProducer,
             OpenApiFilteredIndexViewBuildItem openApiFilteredIndexViewBuildItem,
@@ -875,19 +1047,103 @@ public class SmallRyeOpenApiProcessor {
         FilteredIndexView index = openApiFilteredIndexViewBuildItem.getIndex();
         Config config = ConfigProvider.getConfig();
 
-        feature.produce(new FeatureBuildItem(Feature.SMALLRYE_OPENAPI));
-
         List<Pattern> urlIgnorePatterns = ignoreStaticDocumentBuildItems.stream()
                 .map(IgnoreStaticDocumentBuildItem::getUrlIgnorePattern)
                 .toList();
 
+        Map<String, List<AddToOpenAPIDefinitionBuildItem>> openAPIBuildItemsByDocumentName = new HashMap<>();
+        openAPIBuildItems.forEach(o -> {
+            openAPIBuildItemsByDocumentName.computeIfAbsent(o.getDocumentName(), ignored -> new ArrayList<>()).add(o);
+        });
+
+        // Build OpenAPI document for each configured document
+        smallRyeOpenApiConfig.documents().forEach((documentName, documentConfig) -> {
+
+            List<OASFilter> oasFilters = Stream.concat(
+                    openAPIBuildItemsByDocumentName.getOrDefault(null, Collections.emptyList()).stream(), //
+                    openAPIBuildItemsByDocumentName.getOrDefault(documentName, Collections.emptyList()).stream()//
+            )
+                    .map(AddToOpenAPIDefinitionBuildItem::getOASFilter)
+                    .sorted(Comparator.comparing(filter -> filter.getClass().getName()))
+                    .toList();
+
+            /*
+             * Only add method references if the OperationFilter is enabled. Otherwise,
+             * they are not needed.
+             */
+            OperationHandler operationHandler = oasFilters.stream()
+                    .anyMatch(OperationFilter.class::isInstance)
+                            ? this::addMethodReferenceExtension
+                            : OperationHandler.DEFAULT;
+
+            SmallRyeOpenAPI openAPI = buildOpenApiDocument(
+                    documentName,
+                    documentConfig,
+                    loader,
+                    index,
+                    config,
+                    urlIgnorePatterns,
+                    capabilities,
+                    oasFilters,
+                    httpRootPathBuildItem,
+                    operationHandler);
+
+            Map.<String, Supplier<String>> of(//
+                    "JSON", openAPI::toJSON, //
+                    "YAML", openAPI::toYAML //
+            ).forEach((key, value) -> {
+                String name = OpenApiConstants.BASE_NAME;
+                if (!SmallRyeOpenApiConfig.DEFAULT_DOCUMENT_NAME.equals(documentName)) {
+                    name += "-" + documentName;
+                }
+                name += "." + key;
+
+                byte[] data = value.get().getBytes(StandardCharsets.UTF_8);
+                resourceBuildItemBuildProducer.produce(new GeneratedResourceBuildItem(name, data));
+                nativeImageResources.produce(new NativeImageResourceBuildItem(name));
+            });
+
+            SmallRyeOpenAPI storedOpenAPI = applyRuntimeFilters(openAPI, documentName, documentConfig, config, index);
+
+            // Store schema if configured
+            documentConfig.storeSchemaDirectory().ifPresent(storageDir -> {
+                try {
+                    String documentStoreFileName = documentConfig.storeSchemaFileName();
+                    storeGeneratedSchema(storageDir, documentStoreFileName, outputTargetBuildItem,
+                            storedOpenAPI.toJSON(), "json");
+                    storeGeneratedSchema(storageDir, documentStoreFileName, outputTargetBuildItem,
+                            storedOpenAPI.toYAML(), "yaml");
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
+
+            openApiDocumentProducer
+                    .produce(new OpenApiDocumentBuildItem(toOpenApiDocument(storedOpenAPI), storedOpenAPI, documentName));
+        });
+    }
+
+    private SmallRyeOpenAPI buildOpenApiDocument(
+            String documentName,
+            OpenApiDocumentConfig documentConfig,
+            ClassLoader loader,
+            FilteredIndexView index,
+            Config config,
+            List<Pattern> urlIgnorePatterns,
+            Capabilities capabilities,
+            List<OASFilter> oasFilters,
+            HttpRootPathBuildItem httpRootPathBuildItem,
+            OperationHandler operationHandler) {
+
+        Config wrappedConfig = OpenApiConfigHelper.wrap(config, documentName);
+
         SmallRyeOpenAPI.Builder builder = SmallRyeOpenAPI.builder()
-                .withConfig(config)
+                .withConfig(wrappedConfig)
                 .withIndex(index)
                 .withApplicationClassLoader(loader)
                 .withScannerClassLoader(loader)
                 .enableModelReader(true)
-                .enableStandardStaticFiles(Boolean.FALSE.equals(smallRyeOpenApiConfig.ignoreStaticDocument))
+                .enableStandardStaticFiles(!documentConfig.ignoreStaticDocument())
                 .withResourceLocator(path -> {
                     URL locator = loader.getResource(path);
                     if (locator == null || shouldIgnore(urlIgnorePatterns, locator.toString())) {
@@ -895,35 +1151,30 @@ public class SmallRyeOpenApiProcessor {
                     }
                     return locator;
                 })
-                .withCustomStaticFile(() -> loadAdditionalDocsModel(smallRyeOpenApiConfig, urlIgnorePatterns,
-                        outputTargetBuildItem.getOutputDirectory()))
+                .withCustomStaticFile(() -> loadAdditionalDocsModel(documentConfig, urlIgnorePatterns, null))
                 .enableAnnotationScan(shouldScanAnnotations(capabilities, index))
                 .withScannerFilter(getScannerFilter(capabilities, index))
                 .withContextRootResolver(getContextRootResolver(config, capabilities, httpRootPathBuildItem))
                 .withTypeConverter(getTypeConverter(index, capabilities))
-                .withOperationHandler(this::handleOperation)
+                .withOperationHandler(operationHandler)
                 .enableUnannotatedPathParameters(capabilities.isPresent(Capability.RESTEASY_REACTIVE))
                 .enableStandardFilter(false)
-                .withFilters(openAPIBuildItems.stream().map(AddToOpenAPIDefinitionBuildItem::getOASFilter).toList());
+                .withFilters(oasFilters);
 
-        getUserDefinedBuildtimeFilters(index).forEach(builder::addFilterName);
+        getUserDefinedBuildTimeFilters(index, documentName).forEach(builder::addFilterName);
 
         // This should be the final filter to run
         builder.addFilter(new DefaultInfoFilter(config));
 
-        SmallRyeOpenAPI openAPI = builder.build();
+        return builder.build();
+    }
 
-        Stream.of(Map.<String, Supplier<String>> entry("JSON", openAPI::toJSON),
-                Map.<String, Supplier<String>> entry("YAML", openAPI::toYAML))
-                .forEach(format -> {
-                    String name = OpenApiConstants.BASE_NAME + format.getKey();
-                    byte[] data = format.getValue().get().getBytes(StandardCharsets.UTF_8);
-                    resourceBuildItemBuildProducer.produce(new GeneratedResourceBuildItem(name, data));
-                    nativeImageResources.produce(new NativeImageResourceBuildItem(name));
-                });
-
-        SmallRyeOpenAPI finalOpenAPI;
-        SmallRyeOpenAPI storedOpenAPI;
+    private SmallRyeOpenAPI applyRuntimeFilters(
+            SmallRyeOpenAPI openAPI,
+            String documentName,
+            OpenApiDocumentConfig documentConfig,
+            Config config,
+            FilteredIndexView index) {
 
         Supplier<SmallRyeOpenAPI.Builder> filterOnlyBuilder = () -> {
             var runtimeFilterBuilder = SmallRyeOpenAPI.builder()
@@ -933,35 +1184,20 @@ public class SmallRyeOpenApiProcessor {
                     .enableStandardFilter(false)
                     .withInitialModel(openAPI.model());
 
-            Optional.ofNullable(getAutoServerFilter(smallRyeOpenApiConfig, true, "Auto generated value"))
+            Optional.ofNullable(getAutoServerFilter(documentConfig, true, "Auto generated value"))
                     .ifPresent(runtimeFilterBuilder::addFilter);
 
             return runtimeFilterBuilder;
         };
 
         try {
-            builder = filterOnlyBuilder.get();
-            getUserDefinedRuntimeFilters(config, index).forEach(builder::addFilterName);
-            storedOpenAPI = builder.build();
+            SmallRyeOpenAPI.Builder builder = filterOnlyBuilder.get();
+            getUserDefinedRuntimeFilters(config, index, documentName).forEach(builder::addFilterName);
+            return builder.build();
         } catch (Exception e) {
             // Try again without the user-defined runtime filters
-            storedOpenAPI = filterOnlyBuilder.get().build();
+            return filterOnlyBuilder.get().build();
         }
-
-        finalOpenAPI = storedOpenAPI;
-
-        smallRyeOpenApiConfig.storeSchemaDirectory.ifPresent(storageDir -> {
-            try {
-                storeGeneratedSchema(storageDir, smallRyeOpenApiConfig.storeSchemaFileName, outputTargetBuildItem,
-                        finalOpenAPI.toJSON(), "json");
-                storeGeneratedSchema(storageDir, smallRyeOpenApiConfig.storeSchemaFileName, outputTargetBuildItem,
-                        finalOpenAPI.toYAML(), "yaml");
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-        });
-
-        openApiDocumentProducer.produce(new OpenApiDocumentBuildItem(toOpenApiDocument(finalOpenAPI)));
     }
 
     /**
@@ -1049,9 +1285,9 @@ public class SmallRyeOpenApiProcessor {
                 !index.getAnnotations(VertxConstants.ROUTE_BASE).isEmpty();
     }
 
-    private InputStream loadAdditionalDocsModel(SmallRyeOpenApiConfig openApiConfig, List<Pattern> ignorePatterns,
-            Path target) {
-        if (openApiConfig.ignoreStaticDocument) {
+    private InputStream loadAdditionalDocsModel(OpenApiDocumentConfig documentConfig,
+            List<Pattern> ignorePatterns, Path target) {
+        if (documentConfig.ignoreStaticDocument()) {
             return null;
         }
 
@@ -1062,9 +1298,7 @@ public class SmallRyeOpenApiProcessor {
                 .enableAnnotationScan(false)
                 .enableStandardFilter(false);
 
-        return openApiConfig.additionalDocsDirectory
-                .map(Collection::stream)
-                .orElseGet(Stream::empty)
+        return documentConfig.additionalDocsDirectory().stream().flatMap(Collection::stream)
                 .map(path -> getResourceFiles(path, target))
                 .flatMap(Collection::stream)
                 .filter(path -> path.endsWith(".json") || path.endsWith(".yaml") || path.endsWith(".yml"))
@@ -1196,8 +1430,46 @@ public class SmallRyeOpenApiProcessor {
         return filenames;
     }
 
-    private static boolean isOpenApi_3_1_0_OrGreater(SmallRyeOpenApiConfig config) {
-        final String openApiVersion = config.openApiVersion.orElse(null);
+    private static boolean isOpenApi_3_1_0_OrGreater(OpenApiDocumentConfig documentConfig) {
+        final String openApiVersion = documentConfig.openApiVersion().orElse(null);
         return openApiVersion == null || (!openApiVersion.startsWith("2") && !openApiVersion.startsWith("3.0"));
+    }
+
+    private static OpenApiSecurityTransformer createSecurityTransformer(OpenApiFilteredIndexViewBuildItem indexViewBuildItem,
+            Optional<SecurityTransformerBuildItem> securityTransformerBuildItem) {
+        final SecurityTransformer securityTransformer;
+        if (securityTransformerBuildItem.isPresent()) {
+            // this means that Quarkus Security extension is present and our source of the truth is the SecurityTransformer
+            securityTransformer = SecurityTransformerBuildItem.createSecurityTransformer(indexViewBuildItem.getIndex(),
+                    securityTransformerBuildItem);
+        } else {
+            // this mean that Quarkus Security extension is missing, but we still need to consider edge situations
+            // like when the OpenApi document is generated for API dependency without Quarkus Security
+            securityTransformer = null;
+        }
+        var index = indexViewBuildItem.getIndex();
+        return new OpenApiSecurityTransformer() {
+            @Override
+            public Collection<AnnotationInstance> getAnnotations(DotName securityAnnotationName) {
+                if (securityTransformer != null) {
+                    // use the SecurityTransformer because it is more reliable and covers build-time transformations
+                    return securityTransformer.getAnnotations(securityAnnotationName);
+                }
+                return index.getAnnotations(securityAnnotationName);
+            }
+
+            @Override
+            public IndexView getIndex() {
+                return index;
+            }
+        };
+    }
+
+    private interface OpenApiSecurityTransformer {
+
+        Collection<AnnotationInstance> getAnnotations(DotName securityAnnotationName);
+
+        IndexView getIndex();
+
     }
 }

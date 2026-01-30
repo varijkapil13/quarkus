@@ -1,5 +1,7 @@
 package io.quarkus.test.common.http;
 
+import static io.quarkus.test.common.http.TestHTTPConfigSourceProvider.HTTP_ROOT_PATH_KEY;
+import static io.quarkus.test.common.http.TestHTTPConfigSourceProvider.MANAGEMENT_ROOT_PATH_KEY;
 import static io.quarkus.test.common.http.TestHTTPConfigSourceProvider.TEST_MANAGEMENT_URL_KEY;
 import static io.quarkus.test.common.http.TestHTTPConfigSourceProvider.TEST_MANAGEMENT_URL_SSL_KEY;
 import static io.quarkus.test.common.http.TestHTTPConfigSourceProvider.TEST_URL_KEY;
@@ -18,6 +20,7 @@ import io.smallrye.config.Priorities;
  * the full value expanded or the value unexpanded. In most cases, the test urls are used as expressions, so we need to
  * intercept the expression expansion directly to rewrite what we need.
  */
+@Deprecated(forRemoval = true)
 @Priority(Priorities.LIBRARY + 299)
 public class TestHTTPConfigSourceInterceptor extends ExpressionConfigSourceInterceptor {
     @Override
@@ -28,6 +31,14 @@ public class TestHTTPConfigSourceInterceptor extends ExpressionConfigSourceInter
                 name.equals(TEST_MANAGEMENT_URL_SSL_KEY)) {
 
             return sanitizeUrl(super.getValue(context, name));
+        } else if (name.equals(HTTP_ROOT_PATH_KEY) || name.equals(MANAGEMENT_ROOT_PATH_KEY)) {
+            ConfigValue configValue = super.getValue(context, name);
+            if ((configValue == null) || (configValue.getRawValue() == null) || configValue.getRawValue().isEmpty()
+                    || configValue.getRawValue().startsWith("/")) {
+                return configValue;
+            }
+            return configValue.from().withValue("/" + configValue.getValue()).withRawValue("/" + configValue.getRawValue())
+                    .build();
         }
 
         return context.proceed(name);

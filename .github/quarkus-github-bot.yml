@@ -15,6 +15,7 @@ workflows:
           - "**/*.adoc"
 workflowRunAnalysis:
   workflows: ["Quarkus CI", "Quarkus Documentation CI"]
+  ignoredFlakyTests: ["org.acme.FlakyHelloResourceTest", "org.acme.FlakyHelloResourceWithSomeProfileTest", "org.acme.FlakyHelloResourceWithAnotherProfileTest"]
 projectsClassic:
   rules:
     - labels: [area/documentation]
@@ -37,11 +38,20 @@ projects:
 triage:
   discussions:
     monitoredCategories: [33575230]
+  guardedBranches:
+    - ref: '3.27'
+      notify: [jmartisk, gsmet, gastaldi, rsvoboda, aloubyansky]
+    - ref: '3.20'
+      notify: [jmartisk, gsmet, gastaldi, rsvoboda, aloubyansky]
+    - ref: '3.15'
+      notify: [jmartisk, gsmet, gastaldi, rsvoboda, aloubyansky]
+    - ref: '3.8'
+      notify: [jmartisk, gsmet, gastaldi, rsvoboda, aloubyansky]
   rules:
     - id: amazon-lambda
       labels: [area/amazon-lambda]
       title: "lambda"
-      notify: [patriot1burke, matejvasek]
+      notify: [patriot1burke]
       directories:
         - extensions/amazon-lambda
         - integration-tests/amazon-lambda
@@ -91,7 +101,7 @@ triage:
     - id: jbang
       labels: [area/jbang]
       titleBody: "jbang"
-      notify: [quarkusio/devtools, maxandersen]
+      notify: [quarkusio/devtools]
       directories:
         - "**/*JBang*"
         - "**/*jbang*"
@@ -121,7 +131,7 @@ triage:
         && !matches("hibernate.validator", title)
         && !matches("hibernate.search", titleBody)
         && !matches("hibernate.reactive", titleBody)
-      notify: [gsmet, yrodiere]
+      notify: [gsmet]
       notifyInPullRequest: true
       directories:
         # No trailing slashes: we also match sibling directories starting with these names
@@ -135,7 +145,7 @@ triage:
     - id: hibernate-search
       labels: [area/hibernate-search]
       title: "hibernate.search"
-      notify: [gsmet, marko-bekhta, yrodiere]
+      notify: [gsmet, marko-bekhta]
       notifyInPullRequest: true
       directories:
         # No trailing slashes: we also match sibling directories starting with these names
@@ -144,7 +154,7 @@ triage:
     - id: elasticsearch
       labels: [area/elasticsearch]
       title: "(elasticsearch|opensearch)"
-      notify: [gsmet, marko-bekhta, yrodiere, loicmathieu]
+      notify: [gsmet, marko-bekhta, loicmathieu]
       notifyInPullRequest: true
       directories:
         # No trailing slashes: we also match sibling directories starting with these names
@@ -153,7 +163,7 @@ triage:
     - id: hibernate-validator
       labels: [area/hibernate-validator]
       title: "hibernate.validator"
-      notify: [gsmet, marko-bekhta, yrodiere]
+      notify: [gsmet, marko-bekhta]
       directories:
         # No trailing slashes: we also match sibling directories starting with these names
         - extensions/hibernate-validator
@@ -227,14 +237,7 @@ triage:
     - id: bearer-token
       labels: [area/security, area/oidc]
       title: "bearer"
-      notify: [sberyozkin, pedroigor]
-    - id: metrics
-      labels: [area/metrics, area/smallrye]
-      title: "metrics"
-      notify: [jmartisk, ebullient]
-      notifyInPullRequest: true
-      directories:
-        - extensions/smallrye-metrics
+      notify: [sberyozkin]
     - id: micrometer
       labels: [area/metrics]
       title: "micrometer"
@@ -306,7 +309,7 @@ triage:
     - id: spring
       labels: [area/spring]
       title: "spring"
-      notify: [geoand, aureamunoz]
+      notify: [geoand, aureamunoz, edeandrea]
       directories:
         - extensions/spring-
         - integration-tests/spring-
@@ -320,7 +323,7 @@ triage:
     - id: kubernetes
       labels: [area/kubernetes]
       titleBody: "kubernetes"
-      notify: [geoand, iocanel]
+      notify: [geoand]
       directories:
         - extensions/kubernetes/
         - extensions/kubernetes-client/
@@ -333,15 +336,22 @@ triage:
     - id: openshift
       labels: [area/kubernetes]
       titleBody: "openshift"
-      notify: [geoand, iocanel]
+      notify: [geoand]
     - id: knative
       labels: [area/kubernetes]
       titleBody: "knative"
-      notify: [geoand, iocanel]
-    - id: jib
-      labels: [area/container-image]
-      titleBody: "jib"
       notify: [geoand]
+    - id: container-image
+      labels: [area/container-image]
+      expression: |
+        matches("jib", titleBody)
+        || matches("container-image", titleBody)
+        || matches("docker", titleBody)
+        || matches("podman", titleBody)
+        || matches("buildpack", titleBody)
+      notify: [geoand, edeandrea]
+      directories:
+        - extensions/container-image
     - id: kafka
       labels: [area/kafka]
       notify: [cescoffier, ozangunalp, alesj]
@@ -405,14 +415,11 @@ triage:
       directories:
         - extensions/google-cloud-functions
         - integration-tests/google-cloud-functions
-    - id: mandrel
-      labels: [area/native-image]
-      titleBody: "mandrel"
-      notify: [galderz, zakkak, Karm]
     - id: native-image
       labels: [area/native-image]
-      title: "\\bnative\\b"
-      notify: [zakkak]
+      body: "Mandrel or GraalVM version"
+      notify: [zakkak, Karm, galderz]
+      notifyInPullRequest: true
     - id: awt
       labels: [area/graphics]
       expression: |
@@ -454,7 +461,7 @@ triage:
       title: "\\b(cli)\\b"
       directories:
         - devtools/cli/
-      notify: [maxandersen,ebullient]
+      notify: [ebullient]
     - id: picocli
       labels: [area/picocli]
       title: "picocli"
@@ -473,7 +480,7 @@ triage:
       notify: [radcortez]
     - id: core
       labels: [area/core]
-      notify: [aloubyansky, gsmet, geoand, radcortez, Sanne, stuartwdouglas]
+      notify: [aloubyansky, gsmet, geoand, radcortez, Sanne]
       directories:
         - core/
     - id: dependencies
@@ -590,7 +597,7 @@ triage:
     - id: oidc
       labels: [area/oidc]
       title: "oidc"
-      notify: [sberyozkin, pedroigor]
+      notify: [sberyozkin]
       directories:
         - extensions/oidc
         - integration-tests/oidc/
@@ -598,7 +605,7 @@ triage:
     - id: keycloak
       labels: [area/keycloak]
       title: "keycloak"
-      notify: [sberyozkin, pedroigor]
+      notify: [sberyozkin]
       directories:
         - extensions/keycloak
         - integration-tests/keycloak
@@ -627,7 +634,7 @@ triage:
     - id: rest
       labels: [area/rest]
       title: resteasy.reactive
-      notify: [geoand, FroMage, stuartwdouglas]
+      notify: [geoand, FroMage]
       directories:
         - extensions/resteasy-reactive/
     - id: scala
@@ -703,7 +710,7 @@ triage:
     - id: extension-proposal
       labels: [kind/extension-proposal,area/quarkiverse]
       title: "Extension Proposal"
-      notify: [gastaldi, gsmet, aloubyansky, maxandersen]
+      notify: [gastaldi, gsmet, aloubyansky]
     - id: mailer
       labels: [area/mailer]
       expression: |
@@ -716,21 +723,21 @@ triage:
     - id: agroal
       labels: [area/agroal]
       title: "agroal"
-      notify: [barreiro, yrodiere]
+      notify: [barreiro]
       directories:
         - extensions/agroal/
     - id: continuous-testing
       labels: [area/continuous-testing]
       title: "continuous.testing"
-      notify: [stuartwdouglas]
+      notify: [holly-cummins, geoand]
     - id: devservices
       labels: [area/devservices]
       title: "dev.?services?"
-      notify: [stuartwdouglas, geoand]
+      notify: [holly-cummins, ozangunalp, geoand]
     - id: jdbc
       labels: [area/jdbc]
       title: "jdbc"
-      notify: [barreiro,yrodiere]
+      notify: [barreiro]
       directories:
         - extensions/jdbc/
     - id: reactive-sql-clients
@@ -774,9 +781,5 @@ triage:
       labels: [area/virtual-threads]
       title: "(virtual.thread|RunOnVirtualThread)"
       notify: [cescoffier, ozangunalp]
-    - id: podman
-      labels: [env/podman]
-      title: "podman"
-      notify: [maxandersen]
   qe:
     notify: [rsvoboda, mjurc]

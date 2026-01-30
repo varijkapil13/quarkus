@@ -26,13 +26,21 @@ To enforce CORS policies in your application, enable the Quarkus CORS filter by 
 
 [source, properties]
 ----
-quarkus.http.cors=true
+quarkus.http.cors.enabled=true
 ----
 
 The filter intercepts all incoming HTTP requests to identify cross-origin requests and applies the configured policy.
 The filter then adds CORS headers to the HTTP response, informing browsers about allowed origins and access parameters.
 For preflight requests, the filter returns an HTTP response immediately.
 For regular CORS requests, the filter denies access with an HTTP 403 status if the request violates the configured policy; otherwise, the filter forwards the request to the destination if the policy allows it.
+
+[NOTE]
+====
+Despite its name the CORS filter may also prevent CSRF attacks based on link:https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#using-standard-headers-to-verify-origin[Origin verification].
+Therefore, since an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) header is expected to be set by the browser for cross-origin JavaScript and HTML form requests, you may want to consider using it instead of the xref:security-csrf-prevention.adoc[REST CSRF filter].
+
+You must confirm that the browser does set an `Origin` header for cross-origin requests when accessing your application, especially with HTML forms, before using the CORS filter to prevent CSRF  with the link:https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#using-standard-headers-to-verify-origin[Origin verification].
+====
 
 For detailed configuration options, see the following Configuration Properties section.
 
@@ -44,7 +52,7 @@ The following example shows a complete CORS filter configuration, including a re
 
 [source, properties]
 ----
-quarkus.http.cors=true <1>
+quarkus.http.cors.enabled=true <1>
 quarkus.http.cors.origins=http://example.com,http://www.example.io,/https://([a-z0-9\\-_]+)\\\\.app\\\\.mydomain\\\\.com/ <2>
 quarkus.http.cors.methods=GET,PUT,POST <3>
 quarkus.http.cors.headers=X-Custom <4>
@@ -54,7 +62,7 @@ quarkus.http.cors.access-control-allow-credentials=true <7>
 ----
 
 <1> Enables the CORS filter.
-<2> Specifies allowed origins, including a regular expression.
+<2> Specifies allowed origins, including a regular expression. When not specified, CORS is not permitted, and only same-origin requests are allowed.
 <3> Lists allowed HTTP methods for cross-origin requests.
 <4> Declares custom headers that clients can include in requests.
 <5> Identifies response headers that clients can access.
@@ -80,7 +88,7 @@ To simplify development, consider allowing all origins in development mode only:
 
 [source, properties]
 ----
-quarkus.http.cors=true
+quarkus.http.cors.enabled=true
 %dev.quarkus.http.cors.origins=/.*/
 ----
 
@@ -90,6 +98,45 @@ Only allow all origins in the development profile (`%dev`).
 Allowing unrestricted origins in production environments poses severe security risks, such as unauthorized data access or resource abuse.
 For production, define explicit origins in the `quarkus.http.cors.origins` property.
 ====
+
+[[cors-filter-programmatic-set-up]]
+== Configuring the CORS filter programmatically
+
+To enforce CORS policies in your application, enable the Quarkus CORS filter with the `io.quarkus.vertx.http.security.HttpSecurity` CDI event:
+
+[source,java]
+----
+package org.acme.http.security;
+
+import io.quarkus.vertx.http.security.HttpSecurity;
+import jakarta.enterprise.event.Observes;
+
+public class CorsProgrammaticConfig {
+    void configure(@Observes HttpSecurity httpSecurity) {
+        httpSecurity.cors("https://example.com");
+    }
+}
+----
+
+The `io.quarkus.vertx.http.security.CORS` builder allows you to create a complete CORS configuration:
+
+[source,java]
+----
+package org.acme.http.security;
+
+import io.quarkus.vertx.http.security.CORS;
+import io.quarkus.vertx.http.security.HttpSecurity;
+import jakarta.enterprise.event.Observes;
+
+public class CorsProgrammaticConfig {
+    void configure(@Observes HttpSecurity httpSecurity) {
+        httpSecurity.cors(CORS.builder()
+                .origin("https://example.com")
+                .method("POST")
+                .build());
+    }
+}
+----
 
 == References
 

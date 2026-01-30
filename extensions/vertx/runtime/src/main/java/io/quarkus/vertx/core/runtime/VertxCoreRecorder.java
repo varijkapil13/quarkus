@@ -15,12 +15,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,18 +31,14 @@ import java.util.function.Supplier;
 
 import org.jboss.logging.Logger;
 import org.jboss.threads.ContextHandler;
-import org.wildfly.common.cpu.ProcessorInfo;
 
 import io.netty.channel.EventLoopGroup;
 import io.netty.util.concurrent.FastThreadLocal;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.InstanceHandle;
-import io.quarkus.runtime.ExecutorRecorder;
-import io.quarkus.runtime.IOThreadDetector;
-import io.quarkus.runtime.LaunchMode;
-import io.quarkus.runtime.ShutdownContext;
-import io.quarkus.runtime.ThreadPoolConfig;
+import io.quarkus.runtime.*;
 import io.quarkus.runtime.annotations.Recorder;
+import io.quarkus.runtime.shutdown.ShutdownConfig;
 import io.quarkus.vertx.core.runtime.config.AddressResolverConfiguration;
 import io.quarkus.vertx.core.runtime.config.ClusterConfiguration;
 import io.quarkus.vertx.core.runtime.config.EventBusConfiguration;
@@ -50,6 +47,8 @@ import io.quarkus.vertx.core.runtime.context.VertxContextSafetyToggle;
 import io.quarkus.vertx.mdc.provider.LateBoundMDCProvider;
 import io.quarkus.vertx.runtime.VertxCurrentContextFactory;
 import io.quarkus.vertx.runtime.jackson.QuarkusJacksonFactory;
+import io.smallrye.common.cpu.ProcessorInfo;
+import io.smallrye.mutiny.infrastructure.Infrastructure;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Context;
 import io.vertx.core.Handler;
@@ -68,6 +67,8 @@ import io.vertx.core.spi.resolver.ResolverProvider;
 
 @Recorder
 public class VertxCoreRecorder {
+
+    private static final String LOGGER_FACTORY_NAME_SYS_PROP = "vertx.logger-delegate-factory-class-name";
 
     static {
         System.setProperty("vertx.disableTCCL", "true");
@@ -99,13 +100,23 @@ public class VertxCoreRecorder {
      */
     private static volatile ClassLoader currentDevModeNewThreadCreationClassLoader;
 
-    public Supplier<Vertx> configureVertx(VertxConfiguration config, ThreadPoolConfig threadPoolConfig,
-            LaunchMode launchMode, ShutdownContext shutdown, List<Consumer<VertxOptions>> customizers,
-            ExecutorService executorProxy) {
+    private final RuntimeValue<VertxConfiguration> vertxConfig;
+    private final RuntimeValue<ThreadPoolConfig> threadPoolConfig;
+    private final RuntimeValue<ShutdownConfig> shutdownConfig;
+
+    public VertxCoreRecorder(RuntimeValue<VertxConfiguration> vertxConfig, RuntimeValue<ThreadPoolConfig> threadPoolConfig,
+            RuntimeValue<ShutdownConfig> shutdownConfig) {
+        this.vertxConfig = vertxConfig;
+        this.threadPoolConfig = threadPoolConfig;
+        this.shutdownConfig = shutdownConfig;
+    }
+
+    public Supplier<Vertx> configureVertx(LaunchMode launchMode, ShutdownContext shutdown,
+            List<Consumer<VertxOptions>> customizers, ExecutorService executorProxy) {
         // The wrapper previously here to prevent the executor to be shutdown prematurely is moved to higher level to the io.quarkus.runtime.ExecutorRecorder
         QuarkusExecutorFactory.sharedExecutor = executorProxy;
         if (launchMode != LaunchMode.DEVELOPMENT) {
-            vertx = new VertxSupplier(launchMode, config, customizers, threadPoolConfig, shutdown);
+            vertx = new VertxSupplier(launchMode, vertxConfig.getValue(), customizers, threadPoolConfig.getValue(), shutdown);
             // we need this to be part of the last shutdown tasks because closing it early (basically before Arc)
             // could cause problem to beans that rely on Vert.x and contain shutdown tasks
             shutdown.addLastShutdownTask(new Runnable() {
@@ -118,7 +129,8 @@ public class VertxCoreRecorder {
             });
         } else {
             if (vertx == null) {
-                vertx = new VertxSupplier(launchMode, config, customizers, threadPoolConfig, shutdown);
+                vertx = new VertxSupplier(launchMode, vertxConfig.getValue(), customizers, threadPoolConfig.getValue(),
+                        shutdown);
             } else if (vertx.v != null) {
                 tryCleanTccl();
             }
@@ -395,8 +407,7 @@ public class VertxCoreRecorder {
     }
 
     private static File getRandomDirectory(File tmp) {
-        long random = Math.abs(UUID.randomUUID().getMostSignificantBits());
-        File cache = new File(tmp, Long.toString(random));
+        File cache = new File(tmp, Long.toString(new Random().nextLong()));
         if (cache.isDirectory()) {
             // Do not reuse an existing directory.
             return getRandomDirectory(tmp);
@@ -436,7 +447,14 @@ public class VertxCoreRecorder {
                 }
             });
             try {
-                latch.await();
+                // Use configured shutdown timeout or default to 10 seconds
+                long timeoutMillis = shutdownConfig.getValue().timeout()
+                        .map(duration -> duration.toMillis())
+                        .orElse(10000L);
+                boolean completed = latch.await(timeoutMillis, TimeUnit.MILLISECONDS);
+                if (!completed) {
+                    LOGGER.warn("Vert.x shutdown timed out after " + timeoutMillis + "ms");
+                }
                 if (problem.get() != null) {
                     throw new IllegalStateException("Error when closing Vert.x instance", problem.get());
                 }
@@ -555,10 +573,10 @@ public class VertxCoreRecorder {
         };
     }
 
-    public Supplier<Integer> calculateEventLoopThreads(VertxConfiguration conf) {
+    public Supplier<Integer> calculateEventLoopThreads() {
         int threads;
-        if (conf.eventLoopsPoolSize().isPresent()) {
-            threads = conf.eventLoopsPoolSize().getAsInt();
+        if (vertxConfig.getValue().eventLoopsPoolSize().isPresent()) {
+            threads = vertxConfig.getValue().eventLoopsPoolSize().getAsInt();
         } else {
             threads = calculateDefaultIOThreads();
         }
@@ -603,10 +621,22 @@ public class VertxCoreRecorder {
         thread.setContextClassLoader(cl);
     }
 
-    public ContextHandler<Object> executionContextHandler(boolean customizeArcContext) {
-        VertxCurrentContextFactory currentContextFactory = customizeArcContext
-                ? (VertxCurrentContextFactory) Arc.container().getCurrentContextFactory()
-                : null;
+    public RuntimeValue<List<String>> getIgnoredArcContextKeysSupplier() {
+        final VertxCurrentContextFactory currentContextFactory = (VertxCurrentContextFactory) Arc.container()
+                .getCurrentContextFactory();
+        return new RuntimeValue<>(currentContextFactory.keys());
+    }
+
+    public ContextHandler<Object> executionContextHandler(List<RuntimeValue<List<String>>> ignoredKeysSuppliers) {
+        final List<String> ignoredKeys;
+        if (ignoredKeysSuppliers.isEmpty()) {
+            ignoredKeys = null;
+        } else {
+            ignoredKeys = new ArrayList<>();
+            for (RuntimeValue<List<String>> ignoredKeysSupplier : ignoredKeysSuppliers) {
+                ignoredKeys.addAll(ignoredKeysSupplier.getValue());
+            }
+        }
         return new ContextHandler<Object>() {
             @Override
             public Object captureContext() {
@@ -621,14 +651,13 @@ public class VertxCoreRecorder {
                     ContextInternal vertxContext = (ContextInternal) context;
                     // The CDI contexts must not be propagated
                     // First test if VertxCurrentContextFactory is actually used
-                    if (currentContextFactory != null) {
-                        List<String> keys = currentContextFactory.keys();
+                    if (ignoredKeys != null) {
                         ConcurrentMap<Object, Object> local = vertxContext.localContextData();
-                        if (containsScopeKey(keys, local)) {
+                        if (containsIgnoredKey(ignoredKeys, local)) {
                             // Duplicate the context, copy the data, remove the request context
                             vertxContext = vertxContext.duplicate();
                             vertxContext.localContextData().putAll(local);
-                            keys.forEach(vertxContext.localContextData()::remove);
+                            ignoredKeys.forEach(vertxContext.localContextData()::remove);
                             VertxContextSafetyToggle.setContextSafe(vertxContext, true);
                         }
                     }
@@ -643,7 +672,7 @@ public class VertxCoreRecorder {
                 }
             }
 
-            private boolean containsScopeKey(List<String> keys, Map<Object, Object> localContextData) {
+            private boolean containsIgnoredKey(List<String> keys, Map<Object, Object> localContextData) {
                 if (keys.isEmpty()) {
                     return false;
                 }
@@ -665,6 +694,13 @@ public class VertxCoreRecorder {
     public static Supplier<Vertx> recoverFailedStart(VertxConfiguration config, ThreadPoolConfig threadPoolConfig) {
         return vertx = new VertxSupplier(LaunchMode.DEVELOPMENT, config, Collections.emptyList(), threadPoolConfig, null);
 
+    }
+
+    public void configureQuarkusLoggerFactory() {
+        String loggerClassName = System.getProperty(LOGGER_FACTORY_NAME_SYS_PROP);
+        if (loggerClassName == null) {
+            System.setProperty(LOGGER_FACTORY_NAME_SYS_PROP, VertxLogDelegateFactory.class.getName());
+        }
     }
 
     static class VertxSupplier implements Supplier<Vertx> {
@@ -728,5 +764,10 @@ public class VertxCoreRecorder {
             }
         }
         directory.delete();
+    }
+
+    public void wrapMainExecutorForMutiny(ScheduledExecutorService service) {
+        VertxTimerAwareScheduledExecutorService wrapper = new VertxTimerAwareScheduledExecutorService(service);
+        Infrastructure.setDefaultExecutor(wrapper, false);
     }
 }
